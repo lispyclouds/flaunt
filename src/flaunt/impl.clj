@@ -452,6 +452,7 @@
 (defn- resolve-cycle-ref
   "Returns a finite reference marker preserving context-appropriate siblings."
   [ctx node ref in-progress mode]
+  (swap! (:cycle-count ctx) inc)
   (let [base {"$ref" ref}]
     (cond
       (= mode :path-item)
@@ -480,18 +481,35 @@
                    base
                    siblings)))))
 
+(defn- resolve-cached-target
+  "Resolves a reference target, caching results that do not encounter cycles."
+  [ctx location id target target-mode in-progress]
+  (let [cache (:resolved-cache ctx)
+        cache-key [id target-mode]]
+    (if-let [entry (find @cache cache-key)]
+      (val entry)
+      (let [cycle-count (:cycle-count ctx)
+            before @cycle-count
+            resolved (resolve-node (assoc ctx :location location)
+                                   target
+                                   (conj in-progress id)
+                                   target-mode)]
+        (when (= before @cycle-count)
+          (swap! cache assoc cache-key resolved))
+        resolved))))
+
 (defn- resolve-ref-node
   "Resolves a reference node according to the active OpenAPI version and context."
   [ctx node in-progress mode]
   (let [{:keys [ref location id] target :node} (resolve-ref-target ctx node)]
     (if (contains? in-progress id)
       (resolve-cycle-ref ctx node ref in-progress mode)
-      (let [target-ctx (assoc ctx :location location)
-            target-mode (cond
+      (let [target-mode (cond
                           (= mode :schema) :schema
                           (= mode :path-item) :path-item
                           :else :generic)
-            resolved-target (resolve-node target-ctx target (conj in-progress id) target-mode)]
+            resolved-target (resolve-cached-target ctx location id target
+                                                   target-mode in-progress)]
         (cond
           (= mode :path-item)
           (resolve-path-item-siblings ctx node resolved-target in-progress)
@@ -612,8 +630,12 @@
   "Resolves all references in `doc`, whose base location is `location`."
   [doc location]
   (let [doc-cache (atom {location doc})
+        resolved-cache (atom {})
+        cycle-count (atom 0)
         ctx {:location location
              :doc-cache doc-cache
+             :resolved-cache resolved-cache
+             :cycle-count cycle-count
              :oas-version (oas-version doc)}]
     (resolve-node ctx doc #{} :generic)))
 
