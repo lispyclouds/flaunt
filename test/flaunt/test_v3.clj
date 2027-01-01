@@ -4,7 +4,9 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [flaunt.v3 :as v3]))
+            [flaunt.v3 :as v3])
+  (:import [java.io File]
+           [java.nio.file Path]))
 
 (defn- parse-map
   [spec]
@@ -38,8 +40,8 @@
       (is (every? string? (keys api)))
       (is (contains? (get api "paths") "/pet"))
       (is (not (contains-ref? api)))
-      (is (not= "flatland.ordered.map.OrderedMap" (.getName (class api))))
-      (is (not= "flatland.ordered.map.OrderedMap" (.getName (class pet)))))))
+      (is (not= "flatland.ordered.map.OrderedMap" (Class/.getName (class api))))
+      (is (not= "flatland.ordered.map.OrderedMap" (Class/.getName (class pet)))))))
 
 (deftest parse-json-petstore-test
   (testing "parses JSON and resolves refs"
@@ -64,8 +66,8 @@
            (v3/parse "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"t\",\"version\":\"1\"}}"))))
 
   (testing "parses an input stream"
-    (let [yaml-bytes (.getBytes "openapi: 3.1.0\ninfo:\n  title: t\n  version: '1'\n"
-                                "UTF-8")]
+    (let [yaml-bytes (String/.getBytes "openapi: 3.1.0\ninfo:\n  title: t\n  version: '1'\n"
+                                       "UTF-8")]
       (is (= {"openapi" "3.1.0" "info" {"title" "t" "version" "1"}}
              (v3/parse (java.io.ByteArrayInputStream. yaml-bytes))))))
 
@@ -112,24 +114,24 @@
       (is (= {"type" "integer"} (get parsed "schema"))))))
 
 (deftest external-file-refs-test
-  (let [dir (.toFile (java.nio.file.Files/createTempDirectory
-                      "flaunt-test" (make-array java.nio.file.attribute.FileAttribute 0)))
+  (let [dir (Path/.toFile (java.nio.file.Files/createTempDirectory
+                           "flaunt-test" (make-array java.nio.file.attribute.FileAttribute 0)))
         shared (io/file dir "shared.yaml")
         nested (io/file dir "nested" "more.json")]
-    (.mkdirs (io/file dir "nested"))
+    (File/.mkdirs (io/file dir "nested"))
     (spit shared "components:\n  schemas:\n    User:\n      type: object\n      properties:\n        id:\n          type: string\n")
     (spit nested "{\"components\":{\"schemas\":{\"Item\":{\"type\":\"array\",\"items\":{\"$ref\":\"../shared.yaml#/components/schemas/User\"}}}}}")
     (let [api-text (str "openapi: 3.1.0\n"
                         "components:\n"
                         "  schemas:\n"
                         "    UserRef:\n"
-                        "      $ref: '" (.getAbsolutePath shared)
+                        "      $ref: '" (File/.getAbsolutePath shared)
                         "#/components/schemas/User'\n"
                         "    ItemRef:\n"
-                        "      $ref: '" (.getAbsolutePath nested)
+                        "      $ref: '" (File/.getAbsolutePath nested)
                         "#/components/schemas/Item'\n"
                         "    Whole:\n"
-                        "      $ref: '" (.getAbsolutePath shared) "'\n")
+                        "      $ref: '" (File/.getAbsolutePath shared) "'\n")
           parsed (v3/parse api-text)
           user {"type" "object" "properties" {"id" {"type" "string"}}}]
       (is (= user (get-in parsed ["components" "schemas" "UserRef"])))
@@ -140,9 +142,9 @@
       (is (not (contains-ref? parsed))))))
 
 (deftest base-uri-refs-test
-  (let [dir (.toFile (java.nio.file.Files/createTempDirectory
-                      "flaunt-base-uri"
-                      (make-array java.nio.file.attribute.FileAttribute 0)))
+  (let [dir (Path/.toFile (java.nio.file.Files/createTempDirectory
+                           "flaunt-base-uri"
+                           (make-array java.nio.file.attribute.FileAttribute 0)))
         shared (io/file dir "shared.yaml")
         base (io/file dir "api.yaml")]
     (spit shared "components:\n  schemas:\n    User:\n      type: object\n      properties:\n        id:\n          type: string\n")
@@ -155,14 +157,14 @@
                       "      $ref: '#/components/schemas/UserRef'\n")
           user {"type" "object" "properties" {"id" {"type" "string"}}}]
       (testing "filesystem document base URI"
-        (let [parsed (v3/parse source (.getAbsolutePath base))]
+        (let [parsed (v3/parse source (File/.getAbsolutePath base))]
           (is (= user (get-in parsed ["components" "schemas" "UserRef"])))
           (is (= user (get-in parsed ["components" "schemas" "SelfRef"])))))
 
       (testing "file URL and URI base"
-        (is (= user (get-in (v3/parse source (.toURI base))
+        (is (= user (get-in (v3/parse source (File/.toURI base))
                             ["components" "schemas" "UserRef"])))
-        (is (= user (get-in (v3/parse source (str (.toURI base)))
+        (is (= user (get-in (v3/parse source (str (File/.toURI base)))
                             ["components" "schemas" "UserRef"]))))
 
       (testing "directory base URI"
@@ -170,8 +172,8 @@
                             ["components" "schemas" "UserRef"]))))
 
       (testing "input stream with base URI"
-        (let [stream (java.io.ByteArrayInputStream. (.getBytes source "UTF-8"))]
-          (is (= user (get-in (v3/parse stream (.getAbsolutePath base))
+        (let [stream (java.io.ByteArrayInputStream. (String/.getBytes source "UTF-8"))]
+          (is (= user (get-in (v3/parse stream (File/.getAbsolutePath base))
                               ["components" "schemas" "UserRef"]))))))))
 
 (deftest base-uri-http-refs-test

@@ -45,7 +45,7 @@
        (yaml/parse-stream (InputStreamReader. ^InputStream source "UTF-8")
                           :keywords false)))
     (catch Exception e
-      (throw (ex-info (str "Failed to parse YAML/JSON document: " (.getMessage e))
+      (throw (ex-info (str "Failed to parse YAML/JSON document: " (Exception/.getMessage e))
                       {:type :parse-error}
                       e)))))
 
@@ -160,20 +160,20 @@
        (contains? node "$ref")))
 
 (defn url->file
-  [url]
+  [^String url]
   (try
     (File. (URI. url))
     (catch Exception _
       (let [path (str/replace-first url #"(?i)^file:(//)?" "")]
-        (File. (percent-decode path))))))
+        (File. ^String (percent-decode path))))))
 
 (defn normalize-file-path
-  [path]
+  [^String path]
   (let [f (File. path)]
     (try
-      (.getCanonicalPath f)
+      (File/.getCanonicalPath f)
       (catch Exception _
-        (.getAbsolutePath f)))))
+        (File/.getAbsolutePath f)))))
 
 (defn- directory-path?
   [path]
@@ -191,17 +191,17 @@
 (defn- resolve-file-part
   [base-location doc-part]
   (let [path (percent-decode doc-part)
-        f (File. path)]
+        f (File. ^String path)]
     (cond
-      (.isAbsolute f)
+      (File/.isAbsolute f)
       (normalize-file-path path)
 
       base-location
-      (let [base-file (File. base-location)
-            base-dir (if (or (.isDirectory base-file)
+      (let [base-file (File. ^String base-location)
+            base-dir (if (or (File/.isDirectory base-file)
                              (directory-path? base-location))
                        base-file
-                       (.getParentFile base-file))]
+                       (File/.getParentFile base-file))]
         (if base-dir
           (normalize-file-path (str base-dir File/separator path))
           (normalize-file-path path)))
@@ -210,9 +210,9 @@
       (normalize-file-path path))))
 
 (defn- resolve-http-part
-  [base-location doc-part]
+  [base-location ^String doc-part]
   (if (and base-location (http-url? base-location))
-    (.toString (.resolve (URI. base-location) doc-part))
+    (URI/.toString (URI/.resolve (URI. ^String base-location) doc-part))
     doc-part))
 
 (defn resolve-doc-location
@@ -275,7 +275,7 @@
 (defn load-from-file
   [path]
   (let [f (io/file path)]
-    (when-not (.isFile f)
+    (when-not (File/.isFile f)
       (throw (ex-info (str "File not found: " path)
                       {:type :load-error
                        :path path})))
@@ -563,3 +563,6 @@
              :doc-cache doc-cache
              :oas-version (oas-version doc)}]
     (resolve-node ctx doc #{} :generic)))
+
+(comment
+  (set! *warn-on-reflection* true))
