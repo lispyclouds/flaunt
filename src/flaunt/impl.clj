@@ -1,7 +1,5 @@
 (ns flaunt.impl
-  "Internal implementation details for flaunt.
-
-  Not for public use."
+  "Internal implementation details, not for public use."
   (:require [babashka.http-client :as http]
             [clj-yaml.core :as yaml]
             [clojure.java.io :as io]
@@ -363,22 +361,162 @@
                          :ref ref-str})))
       target)))
 
-(declare resolve-node resolve-schema-entry resolve-schema-map-node resolve-path-item-map-node)
+(declare resolve-node)
 
-(def schema-map-keywords
-  #{"properties" "patternProperties" "$defs" "definitions" "dependentSchemas" "dependencies"})
+(def ref-modes
+  "Object positions where a Reference Object or schema `$ref` may appear."
+  #{:schema :path-item :parameter :request-body :response :header
+    :example :link :callback :security-scheme})
 
-(def schema-array-keywords
-  #{"allOf" "anyOf" "oneOf" "prefixItems"})
+(def ref-summary-modes
+  "Object types that define a `summary` field for Reference Object overrides."
+  #{:example})
 
-(def schema-value-keywords
-  #{"items" "additionalProperties" "contains" "not" "if" "then" "else" "propertyNames" "unevaluatedItems" "unevaluatedProperties" "contentSchema"})
+(def ref-description-modes
+  "Object types that define a `description` field for Reference Object overrides."
+  #{:example :parameter :request-body :response :header :link :security-scheme})
 
-(def schema-data-keywords
-  #{"default" "enum" "example" "examples" "const"})
+(def object-fields
+  "Known nested object fields and traversal modes for each OpenAPI object type."
+  {:openapi
+   {"paths" :paths
+    "webhooks" [:map :path-item]
+    "components" :components
+    "schema" :schema
+    "schemas" [:map :schema]}
 
-(def generic-data-keywords
-  #{"example" "value"})
+   :components
+   {"schemas" [:map :schema]
+    "responses" [:map :response]
+    "parameters" [:map :parameter]
+    "examples" [:map :example]
+    "requestBodies" [:map :request-body]
+    "headers" [:map :header]
+    "securitySchemes" [:map :security-scheme]
+    "links" [:map :link]
+    "callbacks" [:map :callback]
+    "pathItems" [:map :path-item]}
+
+   :schema
+   {"properties" [:map :schema]
+    "patternProperties" [:map :schema]
+    "$defs" [:map :schema]
+    "definitions" [:map :schema]
+    "dependentSchemas" [:map :schema]
+    "dependencies" [:map :schema]
+    "allOf" :schema
+    "anyOf" :schema
+    "oneOf" :schema
+    "prefixItems" :schema
+    "items" :schema
+    "additionalProperties" :schema
+    "contains" :schema
+    "not" :schema
+    "if" :schema
+    "then" :schema
+    "else" :schema
+    "propertyNames" :schema
+    "unevaluatedItems" :schema
+    "unevaluatedProperties" :schema
+    "contentSchema" :schema}
+
+   :path-item
+   {"get" :operation
+    "put" :operation
+    "post" :operation
+    "delete" :operation
+    "options" :operation
+    "head" :operation
+    "patch" :operation
+    "trace" :operation
+    "parameters" :parameter}
+
+   :operation
+   {"parameters" :parameter
+    "requestBody" :request-body
+    "responses" :responses
+    "callbacks" [:map :callback]}
+
+   :parameter
+   {"schema" :schema
+    "examples" [:map :example]
+    "content" [:map :media-type]}
+
+   :header
+   {"schema" :schema
+    "examples" [:map :example]
+    "content" [:map :media-type]}
+
+   :request-body
+   {"content" [:map :media-type]}
+
+   :response
+   {"headers" [:map :header]
+    "content" [:map :media-type]
+    "links" [:map :link]}
+
+   :media-type
+   {"schema" :schema
+    "examples" [:map :example]
+    "encoding" [:map :encoding]}
+
+   :encoding
+   {"headers" [:map :header]}})
+
+(defn- extension-key?
+  "Returns true when `k` is a Specification Extension key."
+  [k]
+  (and (string? k)
+       (str/starts-with? k "x-")))
+
+(defn- resolve-map-values
+  "Resolves every value in a map of typed OpenAPI or Schema Objects."
+  [ctx node in-progress mode]
+  (if (map? node)
+    (reduce-kv (fn [acc k v]
+                 (assoc acc k (resolve-node ctx v in-progress mode)))
+               {}
+               node)
+    node))
+
+(defn- resolve-path-map
+  "Resolves path items in a Paths Object map."
+  [ctx node in-progress]
+  (if (map? node)
+    (reduce-kv (fn [acc k v]
+                 (assoc acc k
+                        (if (and (string? k) (str/starts-with? k "/"))
+                          (resolve-node ctx v in-progress :path-item)
+                          v)))
+               {}
+               node)
+    node))
+
+(defn- resolve-callback-map
+  "Resolves path items in a Callback Object map."
+  [ctx node in-progress]
+  (if (map? node)
+    (reduce-kv (fn [acc k v]
+                 (assoc acc k
+                        (if (extension-key? k)
+                          v
+                          (resolve-node ctx v in-progress :path-item))))
+               {}
+               node)
+    node))
+
+(defn- resolve-responses-map
+  "Resolves response entries in a Responses Object map."
+  [ctx node in-progress]
+  (if (map? node)
+    (reduce-kv (fn [acc k v]
+                 (assoc acc k
+                        (if (extension-key? k)
+                          v
+                          (resolve-node ctx v in-progress :response))))
+               {}
+               node)
+    node))
 
 (defn- resolve-ref-target
   "Resolves a reference node to its target location and value."
@@ -398,27 +536,13 @@
        :node target-node
        :id [target-location fragment]})))
 
-(defn- resolve-schema-map-values
-  "Resolves the schema values of a map of schemas."
-  [ctx node in-progress]
-  (if (map? node)
-    (reduce-kv (fn [acc k v]
-                 (assoc acc k (resolve-node ctx v in-progress :schema)))
-               {}
-               node)
-    node))
-
 (defn- resolve-schema-ref-siblings
   "Resolves OpenAPI 3.1 schema `$ref` siblings alongside the target."
   [ctx node resolved-target in-progress]
   (let [siblings (dissoc node "$ref")]
     (if (empty? siblings)
       resolved-target
-      (let [resolved-siblings (reduce-kv
-                               (fn [acc k v]
-                                 (assoc acc k (resolve-schema-entry ctx k v in-progress)))
-                               {}
-                               siblings)]
+      (let [resolved-siblings (resolve-node ctx siblings in-progress :schema)]
         (if (contains? resolved-siblings "allOf")
           (update resolved-siblings "allOf"
                   (fn [sibling-all-of]
@@ -427,15 +551,19 @@
                       [resolved-target sibling-all-of])))
           (assoc resolved-siblings "allOf" [resolved-target]))))))
 
+(defn- ref-sibling-keys
+  "Returns the Reference Object sibling keys allowed for a target object type."
+  [mode]
+  (cond-> []
+    (contains? ref-summary-modes mode) (conj "summary")
+    (contains? ref-description-modes mode) (conj "description")))
+
 (defn- resolve-reference-object-siblings
-  "Applies allowed summary and description overrides to a resolved Reference Object."
-  [ctx node resolved-target in-progress]
-  (let [siblings (select-keys node ["summary" "description"])]
+  "Applies target-appropriate Reference Object siblings to a resolved target."
+  [node resolved-target mode]
+  (let [siblings (select-keys node (ref-sibling-keys mode))]
     (if (and (seq siblings) (map? resolved-target))
-      (reduce-kv (fn [acc k v]
-                   (assoc acc k (resolve-node ctx v in-progress :generic)))
-                 resolved-target
-                 siblings)
+      (merge resolved-target siblings)
       resolved-target)))
 
 (defn- resolve-path-item-siblings
@@ -443,10 +571,8 @@
   [ctx node resolved-target in-progress]
   (let [siblings (dissoc node "$ref")]
     (if (and (seq siblings) (map? resolved-target))
-      (reduce-kv (fn [acc k v]
-                   (assoc acc k (resolve-node ctx v in-progress :generic)))
-                 resolved-target
-                 siblings)
+      (merge resolved-target
+             (resolve-node ctx siblings in-progress :path-item))
       resolved-target)))
 
 (defn- resolve-cycle-ref
@@ -456,30 +582,16 @@
   (let [base {"$ref" ref}]
     (cond
       (= mode :path-item)
-      (reduce-kv (fn [acc k v]
-                   (if (= k "$ref")
-                     acc
-                     (assoc acc k (resolve-node ctx v in-progress :generic))))
-                 base
-                 node)
+      (merge base (resolve-node ctx (dissoc node "$ref") in-progress :path-item))
 
       (= (:oas-version ctx) :3.0)
       base
 
       (= mode :schema)
-      (reduce-kv (fn [acc k v]
-                   (if (= k "$ref")
-                     acc
-                     (assoc acc k (resolve-schema-entry ctx k v in-progress))))
-                 base
-                 node)
+      (merge base (resolve-node ctx (dissoc node "$ref") in-progress :schema))
 
       :else
-      (let [siblings (select-keys node ["summary" "description"])]
-        (reduce-kv (fn [acc k v]
-                     (assoc acc k (resolve-node ctx v in-progress :generic)))
-                   base
-                   siblings)))))
+      (merge base (select-keys node (ref-sibling-keys mode))))))
 
 (defn- resolve-cached-target
   "Resolves a reference target, caching results that do not encounter cycles."
@@ -504,12 +616,8 @@
   (let [{:keys [ref location id] target :node} (resolve-ref-target ctx node)]
     (if (contains? in-progress id)
       (resolve-cycle-ref ctx node ref in-progress mode)
-      (let [target-mode (cond
-                          (= mode :schema) :schema
-                          (= mode :path-item) :path-item
-                          :else :generic)
-            resolved-target (resolve-cached-target ctx location id target
-                                                   target-mode in-progress)]
+      (let [resolved-target (resolve-cached-target ctx location id target
+                                                   mode in-progress)]
         (cond
           (= mode :path-item)
           (resolve-path-item-siblings ctx node resolved-target in-progress)
@@ -521,98 +629,56 @@
           (resolve-schema-ref-siblings ctx node resolved-target in-progress)
 
           :else
-          (resolve-reference-object-siblings ctx node resolved-target in-progress))))))
+          (resolve-reference-object-siblings node resolved-target mode))))))
 
-(defn- resolve-generic-entry
-  "Resolves a single key/value entry in a generic OpenAPI object."
-  [ctx k v in-progress]
+(defn- resolve-field
+  "Resolves a field value according to its traversal descriptor."
+  [ctx value in-progress descriptor]
   (cond
-    (= k "schema")
-    (resolve-node ctx v in-progress :schema)
+    (keyword? descriptor)
+    (resolve-node ctx value in-progress descriptor)
 
-    (= k "schemas")
-    (if (map? v)
-      (resolve-schema-map-values ctx v in-progress)
-      (resolve-node ctx v in-progress :generic))
+    (and (vector? descriptor) (= :map (first descriptor)))
+    (resolve-map-values ctx value in-progress (second descriptor))
 
-    (contains? #{"paths" "webhooks" "pathItems"} k)
-    (if (map? v)
-      (reduce-kv (fn [acc entry-key entry-value]
-                   (assoc acc
-                          entry-key
-                          (resolve-node ctx entry-value in-progress :path-item)))
-                 {}
-                 v)
-      (resolve-node ctx v in-progress :generic))
+    :else value))
 
-    (contains? generic-data-keywords k)
-    v
-
-    :else
-    (resolve-node ctx v in-progress :generic)))
-
-(defn- resolve-generic-map-node
-  "Resolves a generic OpenAPI map node."
-  [ctx node in-progress]
-  (if (ref-node? node)
-    (resolve-ref-node ctx node in-progress :generic)
-    (reduce-kv (fn [acc k v]
-                 (assoc acc k (resolve-generic-entry ctx k v in-progress)))
-               {}
-               node)))
-
-(defn- resolve-schema-entry
-  "Resolves a single key/value entry in a Schema Object."
-  [ctx k v in-progress]
-  (cond
-    (contains? schema-map-keywords k)
-    (if (map? v)
-      (resolve-schema-map-values ctx v in-progress)
-      v)
-
-    (contains? schema-array-keywords k)
-    (if (sequential? v)
-      (mapv #(resolve-node ctx % in-progress :schema) v)
-      (resolve-node ctx v in-progress :schema))
-
-    (contains? schema-value-keywords k)
-    (resolve-node ctx v in-progress :schema)
-
-    (contains? schema-data-keywords k)
-    v
-
-    :else
-    (resolve-node ctx v in-progress :generic)))
-
-(defn- resolve-schema-map-node
-  "Resolves a Schema Object map node."
-  [ctx node in-progress]
-  (if (ref-node? node)
-    (resolve-ref-node ctx node in-progress :schema)
-    (reduce-kv (fn [acc k v]
-                 (assoc acc k (resolve-schema-entry ctx k v in-progress)))
-               {}
-               node)))
-
-(defn- resolve-path-item-map-node
-  "Resolves a Path Item Object map node."
-  [ctx node in-progress]
-  (if (ref-node? node)
-    (resolve-ref-node ctx node in-progress :path-item)
-    (reduce-kv (fn [acc k v]
-                 (assoc acc k (resolve-node ctx v in-progress :generic)))
-               {}
-               node)))
+(defn- resolve-object-fields-node
+  "Resolves known nested fields in an OpenAPI or Schema Object map."
+  [ctx node in-progress mode]
+  (let [fields (get object-fields mode)]
+    (if (and fields (map? node))
+      (reduce-kv
+       (fn [acc k v]
+         (if (extension-key? k)
+           acc
+           (if-let [descriptor (get fields k)]
+             (assoc acc k (resolve-field ctx v in-progress descriptor))
+             acc)))
+       node
+       node)
+      node)))
 
 (defn resolve-node
   "Recursively resolves all `$ref`s in `node`."
   [ctx node in-progress mode]
   (cond
     (= mode :data) node
-    (map? node) (case mode
-                  :schema (resolve-schema-map-node ctx node in-progress)
-                  :path-item (resolve-path-item-map-node ctx node in-progress)
-                  (resolve-generic-map-node ctx node in-progress))
+    (map? node) (cond
+                  (and (contains? ref-modes mode) (ref-node? node))
+                  (resolve-ref-node ctx node in-progress mode)
+
+                  (= mode :paths)
+                  (resolve-path-map ctx node in-progress)
+
+                  (= mode :callback)
+                  (resolve-callback-map ctx node in-progress)
+
+                  (= mode :responses)
+                  (resolve-responses-map ctx node in-progress)
+
+                  :else
+                  (resolve-object-fields-node ctx node in-progress mode))
     (sequential? node) (mapv #(resolve-node ctx % in-progress mode) node)
     (set? node) (into #{} (map #(resolve-node ctx % in-progress mode)) node)
     :else node))
@@ -637,7 +703,7 @@
              :resolved-cache resolved-cache
              :cycle-count cycle-count
              :oas-version (oas-version doc)}]
-    (resolve-node ctx doc #{} :generic)))
+    (resolve-node ctx doc #{} :openapi)))
 
 (comment
   (set! *warn-on-reflection* true))
