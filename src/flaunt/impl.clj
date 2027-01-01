@@ -449,33 +449,61 @@
                  siblings)
       resolved-target)))
 
+(defn- resolve-cycle-ref
+  "Returns a finite reference marker preserving context-appropriate siblings."
+  [ctx node ref in-progress mode]
+  (let [base {"$ref" ref}]
+    (cond
+      (= mode :path-item)
+      (reduce-kv (fn [acc k v]
+                   (if (= k "$ref")
+                     acc
+                     (assoc acc k (resolve-node ctx v in-progress :generic))))
+                 base
+                 node)
+
+      (= (:oas-version ctx) :3.0)
+      base
+
+      (= mode :schema)
+      (reduce-kv (fn [acc k v]
+                   (if (= k "$ref")
+                     acc
+                     (assoc acc k (resolve-schema-entry ctx k v in-progress))))
+                 base
+                 node)
+
+      :else
+      (let [siblings (select-keys node ["summary" "description"])]
+        (reduce-kv (fn [acc k v]
+                     (assoc acc k (resolve-node ctx v in-progress :generic)))
+                   base
+                   siblings)))))
+
 (defn- resolve-ref-node
   "Resolves a reference node according to the active OpenAPI version and context."
   [ctx node in-progress mode]
   (let [{:keys [ref location id] target :node} (resolve-ref-target ctx node)]
-    (when (contains? in-progress id)
-      (throw (ex-info (str "Circular reference detected: " ref)
-                      {:type :circular-ref
-                       :ref ref
-                       :refs (conj (vec in-progress) id)})))
-    (let [target-ctx (assoc ctx :location location)
-          target-mode (cond
-                        (= mode :schema) :schema
-                        (= mode :path-item) :path-item
-                        :else :generic)
-          resolved-target (resolve-node target-ctx target (conj in-progress id) target-mode)]
-      (cond
-        (= mode :path-item)
-        (resolve-path-item-siblings ctx node resolved-target in-progress)
+    (if (contains? in-progress id)
+      (resolve-cycle-ref ctx node ref in-progress mode)
+      (let [target-ctx (assoc ctx :location location)
+            target-mode (cond
+                          (= mode :schema) :schema
+                          (= mode :path-item) :path-item
+                          :else :generic)
+            resolved-target (resolve-node target-ctx target (conj in-progress id) target-mode)]
+        (cond
+          (= mode :path-item)
+          (resolve-path-item-siblings ctx node resolved-target in-progress)
 
-        (= (:oas-version ctx) :3.0)
-        resolved-target
+          (= (:oas-version ctx) :3.0)
+          resolved-target
 
-        (= mode :schema)
-        (resolve-schema-ref-siblings ctx node resolved-target in-progress)
+          (= mode :schema)
+          (resolve-schema-ref-siblings ctx node resolved-target in-progress)
 
-        :else
-        (resolve-reference-object-siblings ctx node resolved-target in-progress)))))
+          :else
+          (resolve-reference-object-siblings ctx node resolved-target in-progress))))))
 
 (defn- resolve-generic-entry
   "Resolves a single key/value entry in a generic OpenAPI object."

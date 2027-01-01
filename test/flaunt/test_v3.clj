@@ -2,7 +2,6 @@
   (:require [babashka.http-client :as http]
             [clj-yaml.core :as yaml]
             [clojure.java.io :as io]
-            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [flaunt.v3 :as v3])
   (:import [java.io File]
@@ -206,24 +205,82 @@
 (deftest circular-ref-test
   (testing "direct circular ref"
     (let [spec {"components" {"schemas" {"Loop" {"$ref" "#/components/schemas/Loop"}}}}
-          ex (try (parse-map spec) nil (catch Exception e e))]
-      (is (some? ex))
-      (is (= :circular-ref (:type (ex-data ex))))
-      (is (str/includes? (ex-message ex) "Circular"))))
+          parsed (parse-map spec)]
+      (is (= {"$ref" "#/components/schemas/Loop"}
+             (get-in parsed ["components" "schemas" "Loop"])))))
 
   (testing "indirect circular ref"
     (let [spec {"components" {"schemas" {"A" {"$ref" "#/components/schemas/B"}
                                          "B" {"$ref" "#/components/schemas/A"}}}}
-          ex (try (parse-map spec) nil (catch Exception e e))]
-      (is (some? ex))
-      (is (= :circular-ref (:type (ex-data ex))))))
+          parsed (parse-map spec)]
+      (is (= {"$ref" "#/components/schemas/B"}
+             (get-in parsed ["components" "schemas" "A"])))
+      (is (= {"$ref" "#/components/schemas/A"}
+             (get-in parsed ["components" "schemas" "B"])))))
 
   (testing "self referencing schema property"
     (let [spec {"components" {"schemas" {"Node" {"type" "object"
                                                  "properties" {"next" {"$ref" "#/components/schemas/Node"}}}}}}
-          ex (try (parse-map spec) nil (catch Exception e e))]
-      (is (some? ex))
-      (is (= :circular-ref (:type (ex-data ex)))))))
+          parsed (parse-map spec)]
+      (is (= {"type" "object"
+              "properties" {"next" {"type" "object"
+                                    "properties" {"next" {"$ref" "#/components/schemas/Node"}}}}}
+             (get-in parsed ["components" "schemas" "Node"])))))
+
+  (testing "OAS 3.1 schema ref siblings are preserved at the cycle edge"
+    (let [spec {"openapi" "3.1.0"
+                "components" {"schemas" {"Node" {"type" "object"
+                                                 "properties" {"next" {"$ref" "#/components/schemas/Node"
+                                                                       "description" "next node"
+                                                                       "properties" {"label" {"type" "string"}}}}}}}}
+          parsed (parse-map spec)]
+      (is (= {"$ref" "#/components/schemas/Node"
+              "description" "next node"
+              "properties" {"label" {"type" "string"}}}
+             (get-in parsed ["components" "schemas" "Node" "properties" "next"
+                             "allOf" 0 "properties" "next"])))))
+
+  (testing "OAS 3.1 Reference Object siblings are preserved at the cycle edge"
+    (let [spec {"openapi" "3.1.0"
+                "components" {"examples" {"Example" {"$ref" "#/components/examples/Example"
+                                                     "summary" "recursive"
+                                                     "description" "cycle"}}}}
+          parsed (parse-map spec)]
+      (is (= {"$ref" "#/components/examples/Example"
+              "summary" "recursive"
+              "description" "cycle"}
+             (get-in parsed ["components" "examples" "Example"])))))
+
+  (testing "OAS 3.0 Reference Object siblings are ignored at the cycle edge"
+    (let [spec {"openapi" "3.0.4"
+                "components" {"examples" {"Example" {"$ref" "#/components/examples/Example"
+                                                     "summary" "recursive"}}}}
+          parsed (parse-map spec)]
+      (is (= {"$ref" "#/components/examples/Example"}
+             (get-in parsed ["components" "examples" "Example"])))))
+
+  (testing "external relative circular ref"
+    (let [dir (Path/.toFile (java.nio.file.Files/createTempDirectory
+                             "flaunt-cycle"
+                             (make-array java.nio.file.attribute.FileAttribute 0)))
+          shared (io/file dir "shared.yaml")]
+      (spit shared (str "components:\n"
+                        "  schemas:\n"
+                        "    Node:\n"
+                        "      type: object\n"
+                        "      properties:\n"
+                        "        next:\n"
+                        "          $ref: 'shared.yaml#/components/schemas/Node'\n"))
+      (let [source (str "openapi: 3.1.0\n"
+                        "components:\n"
+                        "  schemas:\n"
+                        "    Ref:\n"
+                        "      $ref: '" (File/.getAbsolutePath shared)
+                        "#/components/schemas/Node'\n")
+            parsed (v3/parse source)]
+        (is (= {"type" "object"
+                "properties" {"next" {"$ref" "shared.yaml#/components/schemas/Node"}}}
+               (get-in parsed ["components" "schemas" "Ref"])))))))
 
 (deftest diamond-ref-test
   (let [spec {"components"

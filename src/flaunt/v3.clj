@@ -8,9 +8,7 @@
 
   Optionally accepts a `base-uri` (string or `java.net.URI`) used as the
   document's retrieval URI for resolving relative references. The base URI is
-  only used for resolution and is not loaded.
-
-  Circular references throw an ExceptionInfo with `:type :circular-ref`."
+  only used for resolution and is not loaded."
   ([source]
    (impl/resolve-document (impl/parse-source source) nil))
   ([source base-uri]
