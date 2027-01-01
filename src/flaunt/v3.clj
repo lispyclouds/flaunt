@@ -12,6 +12,7 @@
 
   Circular references throw an ExceptionInfo with `:type :circular-ref`."
   ([source]
-   (impl/parse source))
+   (impl/resolve-document (impl/parse-source source) nil))
   ([source base-uri]
-   (impl/parse source base-uri)))
+   (impl/resolve-document (impl/parse-source source)
+                          (impl/normalize-base-location base-uri))))

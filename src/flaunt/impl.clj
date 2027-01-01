@@ -140,11 +140,11 @@
 
 (defn http-url?
   [s]
-  (boolean (and (string? s) (re-find #"(?i)^https?://" s))))
+  (and (string? s) (re-find #"(?i)^https?://" s)))
 
 (defn file-url?
   [s]
-  (boolean (and (string? s) (re-find #"(?i)^file:" s))))
+  (and (string? s) (re-find #"(?i)^file:" s)))
 
 (defn split-ref
   "Splits a `$ref` string into `[document-part fragment]`."
@@ -300,7 +300,7 @@
 ;; Source loading for `parse`
 ;; ---------------------------------------------------------------------------
 
-(defn- parse-source
+(defn parse-source
   "Parses a supported input source into a document."
   [source]
   (if (or (string? source) (instance? InputStream source))
@@ -352,19 +352,16 @@
                          :ref ref-str})))
       target)))
 
-(declare resolve-node resolve-schema-entry resolve-schema-map-node
-         resolve-path-item-map-node)
+(declare resolve-node resolve-schema-entry resolve-schema-map-node resolve-path-item-map-node)
 
 (def schema-map-keywords
-  #{"properties" "patternProperties" "$defs" "definitions" "dependentSchemas"
-    "dependencies"})
+  #{"properties" "patternProperties" "$defs" "definitions" "dependentSchemas" "dependencies"})
 
 (def schema-array-keywords
   #{"allOf" "anyOf" "oneOf" "prefixItems"})
 
 (def schema-value-keywords
-  #{"items" "additionalProperties" "contains" "not" "if" "then" "else"
-    "propertyNames" "unevaluatedItems" "unevaluatedProperties" "contentSchema"})
+  #{"items" "additionalProperties" "contains" "not" "if" "then" "else" "propertyNames" "unevaluatedItems" "unevaluatedProperties" "contentSchema"})
 
 (def schema-data-keywords
   #{"default" "enum" "example" "examples" "const"})
@@ -392,10 +389,10 @@
 (defn- resolve-schema-map-values
   [ctx node in-progress]
   (if (map? node)
-    (into {}
-          (map (fn [[k v]]
-                 [k (resolve-node ctx v in-progress :schema)]))
-          node)
+    (reduce-kv (fn [acc k v]
+                 (assoc acc k (resolve-node ctx v in-progress :schema)))
+               {}
+               node)
     node))
 
 (defn- resolve-schema-ref-siblings
@@ -419,22 +416,20 @@
   [ctx node resolved-target in-progress]
   (let [siblings (select-keys node ["summary" "description"])]
     (if (and (seq siblings) (map? resolved-target))
-      (merge resolved-target
-             (into {}
-                   (map (fn [[k v]]
-                          [k (resolve-node ctx v in-progress :generic)]))
-                   siblings))
+      (reduce-kv (fn [acc k v]
+                   (assoc acc k (resolve-node ctx v in-progress :generic)))
+                 resolved-target
+                 siblings)
       resolved-target)))
 
 (defn- resolve-path-item-siblings
   [ctx node resolved-target in-progress]
   (let [siblings (dissoc node "$ref")]
     (if (and (seq siblings) (map? resolved-target))
-      (merge resolved-target
-             (into {}
-                   (map (fn [[k v]]
-                          [k (resolve-node ctx v in-progress :generic)]))
-                   siblings))
+      (reduce-kv (fn [acc k v]
+                   (assoc acc k (resolve-node ctx v in-progress :generic)))
+                 resolved-target
+                 siblings)
       resolved-target)))
 
 (defn- resolve-ref-node
@@ -493,10 +488,10 @@
   [ctx node in-progress]
   (if (ref-node? node)
     (resolve-ref-node ctx node in-progress :generic)
-    (into {}
-          (map (fn [[k v]]
-                 [k (resolve-generic-entry ctx k v in-progress)]))
-          node)))
+    (reduce-kv (fn [acc k v]
+                 (assoc acc k (resolve-generic-entry ctx k v in-progress)))
+               {}
+               node)))
 
 (defn- resolve-schema-entry
   [ctx k v in-progress]
@@ -524,19 +519,19 @@
   [ctx node in-progress]
   (if (ref-node? node)
     (resolve-ref-node ctx node in-progress :schema)
-    (into {}
-          (map (fn [[k v]]
-                 [k (resolve-schema-entry ctx k v in-progress)]))
-          node)))
+    (reduce-kv (fn [acc k v]
+                 (assoc acc k (resolve-schema-entry ctx k v in-progress)))
+               {}
+               node)))
 
 (defn- resolve-path-item-map-node
   [ctx node in-progress]
   (if (ref-node? node)
     (resolve-ref-node ctx node in-progress :path-item)
-    (into {}
-          (map (fn [[k v]]
-                 [k (resolve-node ctx v in-progress :generic)]))
-          node)))
+    (reduce-kv (fn [acc k v]
+                 (assoc acc k (resolve-node ctx v in-progress :generic)))
+               {}
+               node)))
 
 (defn resolve-node
   "Recursively resolves all `$ref`s in `node`."
@@ -568,11 +563,3 @@
              :doc-cache doc-cache
              :oas-version (oas-version doc)}]
     (resolve-node ctx doc #{} :generic)))
-
-(defn parse
-  "Parses and fully resolves an OpenAPI document."
-  ([source]
-   (parse source nil))
-  ([source base-uri]
-   (resolve-document (parse-source source)
-                     (normalize-base-location base-uri))))
