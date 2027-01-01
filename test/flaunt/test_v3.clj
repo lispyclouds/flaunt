@@ -1,5 +1,6 @@
 (ns flaunt.test-v3
-  (:require [clj-yaml.core :as yaml]
+  (:require [babashka.http-client :as http]
+            [clj-yaml.core :as yaml]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -137,6 +138,68 @@
       (is (= {"components" {"schemas" {"User" user}}}
              (get-in parsed ["components" "schemas" "Whole"])))
       (is (not (contains-ref? parsed))))))
+
+(deftest base-uri-refs-test
+  (let [dir (.toFile (java.nio.file.Files/createTempDirectory
+                      "flaunt-base-uri"
+                      (make-array java.nio.file.attribute.FileAttribute 0)))
+        shared (io/file dir "shared.yaml")
+        base (io/file dir "api.yaml")]
+    (spit shared "components:\n  schemas:\n    User:\n      type: object\n      properties:\n        id:\n          type: string\n")
+    (let [source (str "openapi: 3.1.0\n"
+                      "components:\n"
+                      "  schemas:\n"
+                      "    UserRef:\n"
+                      "      $ref: 'shared.yaml#/components/schemas/User'\n"
+                      "    SelfRef:\n"
+                      "      $ref: '#/components/schemas/UserRef'\n")
+          user {"type" "object" "properties" {"id" {"type" "string"}}}]
+      (testing "filesystem document base URI"
+        (let [parsed (v3/parse source (.getAbsolutePath base))]
+          (is (= user (get-in parsed ["components" "schemas" "UserRef"])))
+          (is (= user (get-in parsed ["components" "schemas" "SelfRef"])))))
+
+      (testing "file URL and URI base"
+        (is (= user (get-in (v3/parse source (.toURI base))
+                            ["components" "schemas" "UserRef"])))
+        (is (= user (get-in (v3/parse source (str (.toURI base)))
+                            ["components" "schemas" "UserRef"]))))
+
+      (testing "directory base URI"
+        (is (= user (get-in (v3/parse source (str dir java.io.File/separator))
+                            ["components" "schemas" "UserRef"]))))
+
+      (testing "input stream with base URI"
+        (let [stream (java.io.ByteArrayInputStream. (.getBytes source "UTF-8"))]
+          (is (= user (get-in (v3/parse stream (.getAbsolutePath base))
+                              ["components" "schemas" "UserRef"]))))))))
+
+(deftest base-uri-http-refs-test
+  (let [calls (atom [])
+        responses {"https://example.com/specs/shared.yaml"
+                   "components:\n  schemas:\n    User:\n      type: string\n"}]
+    (with-redefs [http/get
+                  (fn [url _opts]
+                    (swap! calls conj url)
+                    (if-let [body (get responses url)]
+                      {:status 200 :body body}
+                      {:status 404 :body ""}))]
+      (let [source (str "openapi: 3.1.0\n"
+                        "components:\n"
+                        "  schemas:\n"
+                        "    UserRef:\n"
+                        "      $ref: 'shared.yaml#/components/schemas/User'\n")
+            parsed (v3/parse source "https://example.com/specs/api.yaml")]
+        (is (= ["https://example.com/specs/shared.yaml"] @calls))
+        (is (= {"type" "string"}
+               (get-in parsed ["components" "schemas" "UserRef"])))))))
+
+(deftest invalid-base-uri-test
+  (let [ex (try (v3/parse "openapi: 3.1.0" 42) nil (catch Exception e e))]
+    (is (some? ex))
+    (is (= :invalid-base-uri (:type (ex-data ex)))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Base URI must not be blank"
+                        (v3/parse "openapi: 3.1.0" "   "))))
 
 (deftest circular-ref-test
   (testing "direct circular ref"

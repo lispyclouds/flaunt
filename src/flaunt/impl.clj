@@ -175,6 +175,19 @@
       (catch Exception _
         (.getAbsolutePath f)))))
 
+(defn- directory-path?
+  [path]
+  (or (str/ends-with? path "/")
+      (str/ends-with? path File/separator)))
+
+(defn- normalize-base-file-path
+  [path original]
+  (let [normalized (normalize-file-path path)]
+    (if (and (directory-path? original)
+             (not (directory-path? normalized)))
+      (str normalized File/separator)
+      normalized)))
+
 (defn- resolve-file-part
   [base-location doc-part]
   (let [path (percent-decode doc-part)
@@ -183,9 +196,15 @@
       (.isAbsolute f)
       (normalize-file-path path)
 
-      (and base-location (not (http-url? base-location)))
-      (let [parent (.getParent (File. base-location))]
-        (normalize-file-path (str parent File/separator path)))
+      base-location
+      (let [base-file (File. base-location)
+            base-dir (if (or (.isDirectory base-file)
+                             (directory-path? base-location))
+                       base-file
+                       (.getParentFile base-file))]
+        (if base-dir
+          (normalize-file-path (str base-dir File/separator path))
+          (normalize-file-path path)))
 
       :else
       (normalize-file-path path))))
@@ -205,6 +224,38 @@
     (file-url? doc-part) (normalize-file-path (str (url->file doc-part)))
     (and base-location (http-url? base-location)) (resolve-http-part base-location doc-part)
     :else (resolve-file-part base-location doc-part)))
+
+(defn normalize-base-location
+  "Normalizes a public base URI into an internal document location."
+  [base-uri]
+  (cond
+    (nil? base-uri)
+    nil
+
+    (instance? URI base-uri)
+    (normalize-base-location (str base-uri))
+
+    (string? base-uri)
+    (cond
+      (str/blank? base-uri)
+      (throw (ex-info "Base URI must not be blank"
+                      {:type :invalid-base-uri
+                       :base-uri base-uri}))
+
+      (http-url? base-uri)
+      base-uri
+
+      (file-url? base-uri)
+      (normalize-base-file-path (str (url->file base-uri)) base-uri)
+
+      :else
+      (normalize-base-file-path base-uri base-uri))
+
+    :else
+    (throw (ex-info (str "Unsupported base URI type: " (type base-uri))
+                    {:type :invalid-base-uri
+                     :base-uri base-uri
+                     :base-uri-type (type base-uri)}))))
 
 ;; ---------------------------------------------------------------------------
 ;; Loading documents
@@ -250,10 +301,10 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- parse-source
-  "Returns `{:location location :doc parsed-document}` for supported inputs."
+  "Parses a supported input source into a document."
   [source]
   (if (or (string? source) (instance? InputStream source))
-    {:location nil :doc (parse-document source)}
+    (parse-document source)
     (throw (ex-info (str "Unsupported source type: " (type source))
                     {:type :unsupported-source
                      :source-type (type source)}))))
@@ -520,6 +571,8 @@
 
 (defn parse
   "Parses and fully resolves an OpenAPI document."
-  [source]
-  (let [{:keys [location doc]} (parse-source source)]
-    (resolve-document doc location)))
+  ([source]
+   (parse source nil))
+  ([source base-uri]
+   (resolve-document (parse-source source)
+                     (normalize-base-location base-uri))))
