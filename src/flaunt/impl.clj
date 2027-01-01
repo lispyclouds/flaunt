@@ -301,7 +301,25 @@
                          :ref ref-str})))
       target)))
 
-(declare resolve-node)
+(declare resolve-node resolve-schema-entry resolve-schema-map-node
+         resolve-path-item-map-node)
+
+(def schema-map-keywords
+  #{"properties" "patternProperties" "$defs" "definitions" "dependentSchemas"
+    "dependencies"})
+
+(def schema-array-keywords
+  #{"allOf" "anyOf" "oneOf" "prefixItems"})
+
+(def schema-value-keywords
+  #{"items" "additionalProperties" "contains" "not" "if" "then" "else"
+    "propertyNames" "unevaluatedItems" "unevaluatedProperties" "contentSchema"})
+
+(def schema-data-keywords
+  #{"default" "enum" "example" "examples" "const"})
+
+(def generic-data-keywords
+  #{"example" "value"})
 
 (defn- resolve-ref-target
   [ctx node]
@@ -320,47 +338,185 @@
        :node target-node
        :id [target-location fragment]})))
 
-(defn- resolve-map-node
+(defn- resolve-schema-map-values
   [ctx node in-progress]
-  (if (ref-node? node)
-    (let [{:keys [ref location id] target :node} (resolve-ref-target ctx node)]
-      (when (contains? in-progress id)
-        (throw (ex-info (str "Circular reference detected: " ref)
-                        {:type :circular-ref
-                         :ref ref
-                         :refs (conj in-progress id)})))
-      (let [target-ctx (assoc ctx :location location)
-            resolved-target (resolve-node target-ctx target (conj in-progress id))
-            siblings (dissoc node "$ref")]
-        (if (empty? siblings)
-          resolved-target
-          (if (map? resolved-target)
-            (merge resolved-target
-                   (into {}
-                         (map (fn [[k v]]
-                                [k (resolve-node ctx v in-progress)]))
-                         siblings))
-            resolved-target))))
+  (if (map? node)
     (into {}
           (map (fn [[k v]]
-                 [k (resolve-node ctx v in-progress)]))
+                 [k (resolve-node ctx v in-progress :schema)]))
+          node)
+    node))
+
+(defn- resolve-schema-ref-siblings
+  [ctx node resolved-target in-progress]
+  (let [siblings (dissoc node "$ref")]
+    (if (empty? siblings)
+      resolved-target
+      (let [resolved-siblings (into {}
+                                    (map (fn [[k v]]
+                                           [k (resolve-schema-entry ctx k v in-progress)]))
+                                    siblings)]
+        (if (contains? resolved-siblings "allOf")
+          (update resolved-siblings "allOf"
+                  (fn [sibling-all-of]
+                    (if (sequential? sibling-all-of)
+                      (into [resolved-target] sibling-all-of)
+                      [resolved-target sibling-all-of])))
+          (assoc resolved-siblings "allOf" [resolved-target]))))))
+
+(defn- resolve-reference-object-siblings
+  [ctx node resolved-target in-progress]
+  (let [siblings (select-keys node ["summary" "description"])]
+    (if (and (seq siblings) (map? resolved-target))
+      (merge resolved-target
+             (into {}
+                   (map (fn [[k v]]
+                          [k (resolve-node ctx v in-progress :generic)]))
+                   siblings))
+      resolved-target)))
+
+(defn- resolve-path-item-siblings
+  [ctx node resolved-target in-progress]
+  (let [siblings (dissoc node "$ref")]
+    (if (and (seq siblings) (map? resolved-target))
+      (merge resolved-target
+             (into {}
+                   (map (fn [[k v]]
+                          [k (resolve-node ctx v in-progress :generic)]))
+                   siblings))
+      resolved-target)))
+
+(defn- resolve-ref-node
+  [ctx node in-progress mode]
+  (let [{:keys [ref location id] target :node} (resolve-ref-target ctx node)]
+    (when (contains? in-progress id)
+      (throw (ex-info (str "Circular reference detected: " ref)
+                      {:type :circular-ref
+                       :ref ref
+                       :refs (conj (vec in-progress) id)})))
+    (let [target-ctx (assoc ctx :location location)
+          target-mode (cond
+                        (= mode :schema) :schema
+                        (= mode :path-item) :path-item
+                        :else :generic)
+          resolved-target (resolve-node target-ctx target (conj in-progress id) target-mode)]
+      (cond
+        (= mode :path-item)
+        (resolve-path-item-siblings ctx node resolved-target in-progress)
+
+        (= (:oas-version ctx) :3.0)
+        resolved-target
+
+        (= mode :schema)
+        (resolve-schema-ref-siblings ctx node resolved-target in-progress)
+
+        :else
+        (resolve-reference-object-siblings ctx node resolved-target in-progress)))))
+
+(defn- resolve-generic-entry
+  [ctx k v in-progress]
+  (cond
+    (= k "schema")
+    (resolve-node ctx v in-progress :schema)
+
+    (= k "schemas")
+    (if (map? v)
+      (resolve-schema-map-values ctx v in-progress)
+      (resolve-node ctx v in-progress :generic))
+
+    (contains? #{"paths" "webhooks" "pathItems"} k)
+    (if (map? v)
+      (into {}
+            (map (fn [[entry-key entry-value]]
+                   [entry-key (resolve-node ctx entry-value in-progress :path-item)]))
+            v)
+      (resolve-node ctx v in-progress :generic))
+
+    (contains? generic-data-keywords k)
+    v
+
+    :else
+    (resolve-node ctx v in-progress :generic)))
+
+(defn- resolve-generic-map-node
+  [ctx node in-progress]
+  (if (ref-node? node)
+    (resolve-ref-node ctx node in-progress :generic)
+    (into {}
+          (map (fn [[k v]]
+                 [k (resolve-generic-entry ctx k v in-progress)]))
+          node)))
+
+(defn- resolve-schema-entry
+  [ctx k v in-progress]
+  (cond
+    (contains? schema-map-keywords k)
+    (if (map? v)
+      (resolve-schema-map-values ctx v in-progress)
+      v)
+
+    (contains? schema-array-keywords k)
+    (if (sequential? v)
+      (mapv #(resolve-node ctx % in-progress :schema) v)
+      (resolve-node ctx v in-progress :schema))
+
+    (contains? schema-value-keywords k)
+    (resolve-node ctx v in-progress :schema)
+
+    (contains? schema-data-keywords k)
+    v
+
+    :else
+    (resolve-node ctx v in-progress :generic)))
+
+(defn- resolve-schema-map-node
+  [ctx node in-progress]
+  (if (ref-node? node)
+    (resolve-ref-node ctx node in-progress :schema)
+    (into {}
+          (map (fn [[k v]]
+                 [k (resolve-schema-entry ctx k v in-progress)]))
+          node)))
+
+(defn- resolve-path-item-map-node
+  [ctx node in-progress]
+  (if (ref-node? node)
+    (resolve-ref-node ctx node in-progress :path-item)
+    (into {}
+          (map (fn [[k v]]
+                 [k (resolve-node ctx v in-progress :generic)]))
           node)))
 
 (defn resolve-node
   "Recursively resolves all `$ref`s in `node`."
-  [ctx node in-progress]
+  [ctx node in-progress mode]
   (cond
-    (map? node) (resolve-map-node ctx node in-progress)
-    (sequential? node) (mapv #(resolve-node ctx % in-progress) node)
-    (set? node) (into #{} (map #(resolve-node ctx % in-progress)) node)
+    (= mode :data) node
+    (map? node) (case mode
+                  :schema (resolve-schema-map-node ctx node in-progress)
+                  :path-item (resolve-path-item-map-node ctx node in-progress)
+                  (resolve-generic-map-node ctx node in-progress))
+    (sequential? node) (mapv #(resolve-node ctx % in-progress mode) node)
+    (set? node) (into #{} (map #(resolve-node ctx % in-progress mode)) node)
     :else node))
+
+(defn oas-version
+  "Returns `:3.0` for OpenAPI 3.0.x documents and `:3.1` otherwise."
+  [doc]
+  (let [version (get doc "openapi")]
+    (if (and (string? version)
+             (re-find #"^3\.0(?:\.|$)" version))
+      :3.0
+      :3.1)))
 
 (defn resolve-document
   "Resolves all references in `doc`, whose base location is `location`."
   [doc location]
   (let [doc-cache (atom {location doc})
-        ctx {:location location :doc-cache doc-cache}]
-    (resolve-node ctx doc #{})))
+        ctx {:location location
+             :doc-cache doc-cache
+             :oas-version (oas-version doc)}]
+    (resolve-node ctx doc #{} :generic)))
 
 (defn parse
   "Parses and fully resolves an OpenAPI document."
