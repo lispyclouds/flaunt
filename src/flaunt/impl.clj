@@ -19,7 +19,10 @@
   [data]
   (cond
     (map? data)
-    (into {} (map (fn [[k v]] [(normalize-data k) (normalize-data v)])) data)
+    (reduce-kv (fn [acc k v]
+                 (assoc acc (normalize-data k) (normalize-data v)))
+               {}
+               data)
 
     (sequential? data)
     (into [] (map normalize-data) data)
@@ -61,6 +64,7 @@
       (str/replace "~0" "~")))
 
 (defn percent-decode
+  "Decodes percent-encoded URI components while preserving literal plus signs."
   [s]
   (if (str/includes? s "%")
     (URLDecoder/decode (str/replace s "+" "%2B") "UTF-8")
@@ -160,6 +164,7 @@
        (contains? node "$ref")))
 
 (defn url->file
+  "Converts a file URL or path string into a `File`."
   [^String url]
   (try
     (File. (URI. url))
@@ -168,6 +173,7 @@
         (File. ^String (percent-decode path))))))
 
 (defn normalize-file-path
+  "Returns a canonical absolute path, falling back to the absolute path."
   [^String path]
   (let [f (File. path)]
     (try
@@ -181,6 +187,7 @@
       (str/ends-with? path File/separator)))
 
 (defn- normalize-base-file-path
+  "Normalizes a base file path while preserving directory suffixes."
   [path original]
   (let [normalized (normalize-file-path path)]
     (if (and (directory-path? original)
@@ -189,6 +196,7 @@
       normalized)))
 
 (defn- resolve-file-part
+  "Resolves a file reference against a base location."
   [base-location doc-part]
   (let [path (percent-decode doc-part)
         f (File. ^String path)]
@@ -210,6 +218,7 @@
       (normalize-file-path path))))
 
 (defn- resolve-http-part
+  "Resolves a relative HTTP reference against a base URL."
   [base-location ^String doc-part]
   (if (and base-location (http-url? base-location))
     (URI/.toString (URI/.resolve (URI. ^String base-location) doc-part))
@@ -262,6 +271,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn load-from-url
+  "Fetches and parses an OpenAPI document over HTTP(S)."
   [url]
   (let [response (http/get url {:as :string :throw false})
         status (:status response)]
@@ -273,6 +283,7 @@
                        :status status})))))
 
 (defn load-from-file
+  "Reads and parses an OpenAPI document from a file."
   [path]
   (let [f (io/file path)]
     (when-not (File/.isFile f)
@@ -282,6 +293,7 @@
     (parse-document (slurp f :encoding "UTF-8"))))
 
 (defn load-location
+  "Loads a document from a file path or HTTP(S) URL."
   [location]
   (if (http-url? location)
     (load-from-url location)
@@ -370,6 +382,7 @@
   #{"example" "value"})
 
 (defn- resolve-ref-target
+  "Resolves a reference node to its target location and value."
   [ctx node]
   (let [ref-str (get node "$ref")]
     (when-not (string? ref-str)
@@ -387,6 +400,7 @@
        :id [target-location fragment]})))
 
 (defn- resolve-schema-map-values
+  "Resolves the schema values of a map of schemas."
   [ctx node in-progress]
   (if (map? node)
     (reduce-kv (fn [acc k v]
@@ -396,6 +410,7 @@
     node))
 
 (defn- resolve-schema-ref-siblings
+  "Resolves OpenAPI 3.1 schema `$ref` siblings alongside the target."
   [ctx node resolved-target in-progress]
   (let [siblings (dissoc node "$ref")]
     (if (empty? siblings)
@@ -413,6 +428,7 @@
           (assoc resolved-siblings "allOf" [resolved-target]))))))
 
 (defn- resolve-reference-object-siblings
+  "Applies allowed summary and description overrides to a resolved Reference Object."
   [ctx node resolved-target in-progress]
   (let [siblings (select-keys node ["summary" "description"])]
     (if (and (seq siblings) (map? resolved-target))
@@ -423,6 +439,7 @@
       resolved-target)))
 
 (defn- resolve-path-item-siblings
+  "Merges resolved Path Item siblings with the referenced path item."
   [ctx node resolved-target in-progress]
   (let [siblings (dissoc node "$ref")]
     (if (and (seq siblings) (map? resolved-target))
@@ -433,6 +450,7 @@
       resolved-target)))
 
 (defn- resolve-ref-node
+  "Resolves a reference node according to the active OpenAPI version and context."
   [ctx node in-progress mode]
   (let [{:keys [ref location id] target :node} (resolve-ref-target ctx node)]
     (when (contains? in-progress id)
@@ -460,6 +478,7 @@
         (resolve-reference-object-siblings ctx node resolved-target in-progress)))))
 
 (defn- resolve-generic-entry
+  "Resolves a single key/value entry in a generic OpenAPI object."
   [ctx k v in-progress]
   (cond
     (= k "schema")
@@ -472,10 +491,12 @@
 
     (contains? #{"paths" "webhooks" "pathItems"} k)
     (if (map? v)
-      (into {}
-            (map (fn [[entry-key entry-value]]
-                   [entry-key (resolve-node ctx entry-value in-progress :path-item)]))
-            v)
+      (reduce-kv (fn [acc entry-key entry-value]
+                   (assoc acc
+                          entry-key
+                          (resolve-node ctx entry-value in-progress :path-item)))
+                 {}
+                 v)
       (resolve-node ctx v in-progress :generic))
 
     (contains? generic-data-keywords k)
@@ -485,6 +506,7 @@
     (resolve-node ctx v in-progress :generic)))
 
 (defn- resolve-generic-map-node
+  "Resolves a generic OpenAPI map node."
   [ctx node in-progress]
   (if (ref-node? node)
     (resolve-ref-node ctx node in-progress :generic)
@@ -494,6 +516,7 @@
                node)))
 
 (defn- resolve-schema-entry
+  "Resolves a single key/value entry in a Schema Object."
   [ctx k v in-progress]
   (cond
     (contains? schema-map-keywords k)
@@ -516,6 +539,7 @@
     (resolve-node ctx v in-progress :generic)))
 
 (defn- resolve-schema-map-node
+  "Resolves a Schema Object map node."
   [ctx node in-progress]
   (if (ref-node? node)
     (resolve-ref-node ctx node in-progress :schema)
@@ -525,6 +549,7 @@
                node)))
 
 (defn- resolve-path-item-map-node
+  "Resolves a Path Item Object map node."
   [ctx node in-progress]
   (if (ref-node? node)
     (resolve-ref-node ctx node in-progress :path-item)
