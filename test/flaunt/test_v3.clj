@@ -1,0 +1,186 @@
+(ns flaunt.test-v3
+  (:require [clj-yaml.core :as yaml]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [flaunt.v3 :as v3]))
+
+(defn- parse-map
+  [spec]
+  (v3/parse (yaml/generate-string spec)))
+
+(defn- contains-ref?
+  [x]
+  (cond
+    (map? x) (or (contains? x "$ref")
+                 (some contains-ref? (vals x)))
+    (sequential? x) (some contains-ref? x)
+    (set? x) (some contains-ref? x)
+    :else false))
+
+(deftest parse-yaml-petstore-test
+  (testing "parses YAML and resolves all refs into plain data"
+    (let [api (v3/parse (slurp (io/file "test/api.yaml")))
+          pet (get-in api ["components" "schemas" "Pet"])
+          category (get-in api ["components" "schemas" "Category"])]
+      (is (map? api))
+      (is (= "3.0.4" (get api "openapi")))
+      (is (= "Swagger Petstore - OpenAPI 3.0" (get-in api ["info" "title"])))
+      (is (= category (get-in pet ["properties" "category"])))
+      (is (= pet (get-in api ["paths"
+                              "/pet"
+                              "put"
+                              "requestBody"
+                              "content"
+                              "application/json"
+                              "schema"])))
+      (is (every? string? (keys api)))
+      (is (contains? (get api "paths") "/pet"))
+      (is (not (contains-ref? api)))
+      (is (not= "flatland.ordered.map.OrderedMap" (.getName (class api))))
+      (is (not= "flatland.ordered.map.OrderedMap" (.getName (class pet)))))))
+
+(deftest parse-json-petstore-test
+  (testing "parses JSON and resolves refs"
+    (let [api (v3/parse (slurp (io/file "test/api.json")))
+          pet (get-in api ["components" "schemas" "Pet"])]
+      (is (= "3.0.0" (get api "openapi")))
+      (is (= "Swagger Petstore" (get-in api ["info" "title"])))
+      (is (= pet (get-in api ["paths"
+                              "/pet"
+                              "post"
+                              "requestBody"
+                              "content"
+                              "application/json"
+                              "schema"])))
+      (is (not (contains-ref? api))))))
+
+(deftest parse-string-and-inputstream-test
+  (testing "parses raw YAML and JSON strings"
+    (is (= {"openapi" "3.1.0" "info" {"title" "t" "version" "1"}}
+           (v3/parse "openapi: 3.1.0\ninfo:\n  title: t\n  version: '1'\n")))
+    (is (= {"openapi" "3.1.0" "info" {"title" "t" "version" "1"}}
+           (v3/parse "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"t\",\"version\":\"1\"}}"))))
+
+  (testing "parses an input stream"
+    (let [yaml-bytes (.getBytes "openapi: 3.1.0\ninfo:\n  title: t\n  version: '1'\n"
+                                "UTF-8")]
+      (is (= {"openapi" "3.1.0" "info" {"title" "t" "version" "1"}}
+             (v3/parse (java.io.ByteArrayInputStream. yaml-bytes))))))
+
+  (testing "rejects unsupported input types"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unsupported source type"
+                          (v3/parse {"openapi" "3.1.0"})))))
+
+(deftest local-and-chained-refs-test
+  (let [spec {"openapi" "3.0.0"
+              "components"
+              {"schemas"
+               {"Base" {"type" "object" "properties" {"id" {"type" "string"}}}
+                "Alias" {"$ref" "#/components/schemas/Base"}
+                "Chained" {"$ref" "#/components/schemas/Alias"}
+                "Model" {"allOf" [{"$ref" "#/components/schemas/Chained"}
+                                  {"type" "object" "properties" {"name" {"type" "string"}}}]}}}
+              "paths"
+              {"/thing"
+               {"get" {"responses"
+                       {"200" {"description" "ok"
+                               "content" {"application/json"
+                                          {"schema" {"$ref" "#/components/schemas/Model"}}}}}}}}}
+        parsed (parse-map spec)]
+    (is (= {"type" "object" "properties" {"id" {"type" "string"}}}
+           (get-in parsed ["components" "schemas" "Chained"])))
+    (is (= {"type" "object" "properties" {"id" {"type" "string"}}}
+           (get-in parsed ["paths" "/thing" "get" "responses" "200"
+                           "content" "application/json" "schema" "allOf" 0])))
+    (is (not (contains-ref? parsed)))))
+
+(deftest json-pointer-escaping-test
+  (let [spec {"components"
+              {"schemas"
+               {"Weird" {"$ref" "#/components/schemas/a~1b~0c"}
+                "a/b~c" {"type" "string"}}}}
+        parsed (parse-map spec)]
+    (is (= {"type" "string"}
+           (get-in parsed ["components" "schemas" "Weird"]))))
+
+  (testing "percent encoded pointer segment"
+    (let [spec {"a b" {"type" "integer"}
+                "schema" {"$ref" "#/a%20b"}}
+          parsed (parse-map spec)]
+      (is (= {"type" "integer"} (get parsed "schema"))))))
+
+(deftest external-file-refs-test
+  (let [dir (.toFile (java.nio.file.Files/createTempDirectory
+                      "flaunt-test" (make-array java.nio.file.attribute.FileAttribute 0)))
+        shared (io/file dir "shared.yaml")
+        nested (io/file dir "nested" "more.json")]
+    (.mkdirs (io/file dir "nested"))
+    (spit shared "components:\n  schemas:\n    User:\n      type: object\n      properties:\n        id:\n          type: string\n")
+    (spit nested "{\"components\":{\"schemas\":{\"Item\":{\"type\":\"array\",\"items\":{\"$ref\":\"../shared.yaml#/components/schemas/User\"}}}}}")
+    (let [api-text (str "openapi: 3.1.0\n"
+                        "components:\n"
+                        "  schemas:\n"
+                        "    UserRef:\n"
+                        "      $ref: '" (.getAbsolutePath shared)
+                        "#/components/schemas/User'\n"
+                        "    ItemRef:\n"
+                        "      $ref: '" (.getAbsolutePath nested)
+                        "#/components/schemas/Item'\n"
+                        "    Whole:\n"
+                        "      $ref: '" (.getAbsolutePath shared) "'\n")
+          parsed (v3/parse api-text)
+          user {"type" "object" "properties" {"id" {"type" "string"}}}]
+      (is (= user (get-in parsed ["components" "schemas" "UserRef"])))
+      (is (= {"type" "array" "items" user}
+             (get-in parsed ["components" "schemas" "ItemRef"])))
+      (is (= {"components" {"schemas" {"User" user}}}
+             (get-in parsed ["components" "schemas" "Whole"])))
+      (is (not (contains-ref? parsed))))))
+
+(deftest circular-ref-test
+  (testing "direct circular ref"
+    (let [spec {"components" {"schemas" {"Loop" {"$ref" "#/components/schemas/Loop"}}}}
+          ex (try (parse-map spec) nil (catch Exception e e))]
+      (is (some? ex))
+      (is (= :circular-ref (:type (ex-data ex))))
+      (is (str/includes? (ex-message ex) "Circular"))))
+
+  (testing "indirect circular ref"
+    (let [spec {"components" {"schemas" {"A" {"$ref" "#/components/schemas/B"}
+                                         "B" {"$ref" "#/components/schemas/A"}}}}
+          ex (try (parse-map spec) nil (catch Exception e e))]
+      (is (some? ex))
+      (is (= :circular-ref (:type (ex-data ex))))))
+
+  (testing "self referencing schema property"
+    (let [spec {"components" {"schemas" {"Node" {"type" "object"
+                                                 "properties" {"next" {"$ref" "#/components/schemas/Node"}}}}}}
+          ex (try (parse-map spec) nil (catch Exception e e))]
+      (is (some? ex))
+      (is (= :circular-ref (:type (ex-data ex)))))))
+
+(deftest diamond-ref-test
+  (let [spec {"components"
+              {"schemas"
+               {"Leaf" {"type" "string"}
+                "Left" {"properties" {"leaf" {"$ref" "#/components/schemas/Leaf"}}}
+                "Right" {"properties" {"leaf" {"$ref" "#/components/schemas/Leaf"}}}
+                "Top" {"properties" {"left" {"$ref" "#/components/schemas/Left"}
+                                     "right" {"$ref" "#/components/schemas/Right"}}}}}}
+        parsed (parse-map spec)]
+    (is (= {"type" "string"}
+           (get-in parsed ["components" "schemas" "Top" "properties" "left"
+                           "properties" "leaf"])))
+    (is (= {"type" "string"}
+           (get-in parsed ["components" "schemas" "Top" "properties" "right"
+                           "properties" "leaf"])))))
+
+(deftest sibling-keys-test
+  (let [spec {"components" {"schemas" {"Base" {"type" "string" "description" "base"}}}
+              "schema" {"$ref" "#/components/schemas/Base" "description" "override"}}]
+    (is (= {"type" "string" "description" "override"} (get (parse-map spec) "schema")))))
+
+(deftest unresolved-ref-test
+  (is (thrown? Exception
+               (parse-map {"schema" {"$ref" "#/components/schemas/Missing"}}))))

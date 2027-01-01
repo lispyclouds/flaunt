@@ -1,0 +1,369 @@
+(ns flaunt.impl
+  "Internal implementation details for flaunt.
+
+  Everything in this namespace is an implementation detail and may change
+  without notice. The supported public API is `flaunt.v3/parse`."
+  (:require [babashka.http-client :as http]
+            [clj-yaml.core :as yaml]
+            [clojure.java.io :as io]
+            [clojure.string :as str])
+  (:import [java.io File InputStream InputStreamReader]
+           [java.net URI URLDecoder]))
+
+;; ---------------------------------------------------------------------------
+;; Data normalization
+;; ---------------------------------------------------------------------------
+
+(defn normalize-data
+  "Converts parser output into plain Clojure data (maps, vectors, sets)."
+  [data]
+  (cond
+    (map? data)
+    (into {} (map (fn [[k v]] [(normalize-data k) (normalize-data v)])) data)
+
+    (sequential? data)
+    (into [] (map normalize-data) data)
+
+    (set? data)
+    (into #{} (map normalize-data) data)
+
+    :else data))
+
+;; ---------------------------------------------------------------------------
+;; Parsing documents
+;; ---------------------------------------------------------------------------
+
+(defn parse-document
+  "Parses YAML or JSON from a string or input stream into plain Clojure data."
+  [source]
+  (when (and (string? source) (str/blank? source))
+    (throw (ex-info "Cannot parse an empty document" {:type :parse-error})))
+  (try
+    (normalize-data
+     (if (string? source)
+       (yaml/parse-string source :keywords false)
+       (yaml/parse-stream (InputStreamReader. ^InputStream source "UTF-8")
+                          :keywords false)))
+    (catch Exception e
+      (throw (ex-info (str "Failed to parse YAML/JSON document: " (.getMessage e))
+                      {:type :parse-error}
+                      e)))))
+
+;; ---------------------------------------------------------------------------
+;; JSON pointers
+;; ---------------------------------------------------------------------------
+
+(defn unescape-json-pointer-token
+  "Unescapes a single JSON Pointer token (`~1` -> `/`, `~0` -> `~`)."
+  [token]
+  (-> token
+      (str/replace "~1" "/")
+      (str/replace "~0" "~")))
+
+(defn percent-decode
+  [s]
+  (if (str/includes? s "%")
+    (URLDecoder/decode (str/replace s "+" "%2B") "UTF-8")
+    s))
+
+(defn pointer->segments
+  "Splits a JSON Pointer (with or without a leading `#`) into segments."
+  [pointer]
+  (let [pointer (cond
+                  (nil? pointer) ""
+                  (str/starts-with? pointer "#") (subs pointer 1)
+                  :else pointer)]
+    (cond
+      (= pointer "") []
+      (= pointer "/") [""]
+      (str/starts-with? pointer "/")
+      (->> (subs pointer 1)
+           (#(str/split % #"/" -1))
+           (mapv (comp unescape-json-pointer-token percent-decode)))
+      :else
+      ;; Be lenient and accept a bare pointer without the leading slash.
+      (->> (str/split pointer #"/" -1)
+           (mapv (comp unescape-json-pointer-token percent-decode))))))
+
+(defn segment->key
+  "Finds the key in `m` corresponding to a JSON Pointer segment."
+  [m segment]
+  (let [segment (str segment)]
+    (if (contains? m segment)
+      segment
+      (some (fn [k]
+              (when (= (str k) segment)
+                k))
+            (keys m)))))
+
+(defn get-pointer
+  "Resolves a JSON Pointer against `doc`."
+  [doc pointer]
+  (reduce
+   (fn [node segment]
+     (cond
+       (map? node)
+       (let [k (segment->key node segment)]
+         (if (and (some? k) (contains? node k))
+           (get node k)
+           (throw (ex-info (str "JSON pointer segment not found: " segment)
+                           {:type :unresolved-ref
+                            :pointer pointer
+                            :segment segment}))))
+
+       (sequential? node)
+       (let [idx (try
+                   (Long/parseLong (str segment))
+                   (catch Exception _
+                     (throw (ex-info (str "Invalid array index in JSON pointer: " segment)
+                                     {:type :unresolved-ref
+                                      :pointer pointer
+                                      :segment segment}))))]
+         (if (and (<= 0 idx) (< idx (count node)))
+           (nth node idx)
+           (throw (ex-info (str "JSON pointer array index out of bounds: " segment)
+                           {:type :unresolved-ref
+                            :pointer pointer
+                            :segment segment}))))
+
+       :else
+       (throw (ex-info (str "Cannot traverse into non-collection at pointer segment: " segment)
+                       {:type :unresolved-ref
+                        :pointer pointer
+                        :segment segment}))))
+   doc
+   (pointer->segments pointer)))
+
+;; ---------------------------------------------------------------------------
+;; References and locations
+;; ---------------------------------------------------------------------------
+
+(defn http-url?
+  [s]
+  (boolean (and (string? s) (re-find #"(?i)^https?://" s))))
+
+(defn file-url?
+  [s]
+  (boolean (and (string? s) (re-find #"(?i)^file:" s))))
+
+(defn split-ref
+  "Splits a `$ref` string into `[document-part fragment]`."
+  [ref-str]
+  (let [parts (str/split ref-str #"#" 2)]
+    (if (= 1 (count parts))
+      [(first parts) nil]
+      [(first parts) (second parts)])))
+
+(defn ref-node?
+  [node]
+  (and (map? node)
+       (contains? node "$ref")))
+
+(defn url->file
+  [url]
+  (try
+    (File. (URI. url))
+    (catch Exception _
+      (let [path (str/replace-first url #"(?i)^file:(//)?" "")]
+        (File. (percent-decode path))))))
+
+(defn normalize-file-path
+  [path]
+  (let [f (File. path)]
+    (try
+      (.getCanonicalPath f)
+      (catch Exception _
+        (.getAbsolutePath f)))))
+
+(defn- resolve-file-part
+  [base-location doc-part]
+  (let [path (percent-decode doc-part)
+        f (File. path)]
+    (cond
+      (.isAbsolute f)
+      (normalize-file-path path)
+
+      (and base-location (not (http-url? base-location)))
+      (let [parent (.getParent (File. base-location))]
+        (normalize-file-path (str parent File/separator path)))
+
+      :else
+      (normalize-file-path path))))
+
+(defn- resolve-http-part
+  [base-location doc-part]
+  (if (and base-location (http-url? base-location))
+    (.toString (.resolve (URI. base-location) doc-part))
+    doc-part))
+
+(defn resolve-doc-location
+  "Resolves the document part of a reference against the current location."
+  [base-location doc-part]
+  (cond
+    (or (nil? doc-part) (= "" doc-part)) base-location
+    (http-url? doc-part) doc-part
+    (file-url? doc-part) (normalize-file-path (str (url->file doc-part)))
+    (and base-location (http-url? base-location)) (resolve-http-part base-location doc-part)
+    :else (resolve-file-part base-location doc-part)))
+
+;; ---------------------------------------------------------------------------
+;; Loading documents
+;; ---------------------------------------------------------------------------
+
+(defn load-from-url
+  [url]
+  (let [response (http/get url {:as :string :throw false})
+        status (:status response)]
+    (if (and (integer? status) (<= 200 status 299))
+      (parse-document (:body response))
+      (throw (ex-info (str "Failed to load URL: " url " (HTTP " status ")")
+                      {:type :load-error
+                       :url url
+                       :status status})))))
+
+(defn load-from-file
+  [path]
+  (let [f (io/file path)]
+    (when-not (.isFile f)
+      (throw (ex-info (str "File not found: " path)
+                      {:type :load-error
+                       :path path})))
+    (parse-document (slurp f :encoding "UTF-8"))))
+
+(defn load-location
+  [location]
+  (if (http-url? location)
+    (load-from-url location)
+    (load-from-file location)))
+
+(defn load-document
+  "Loads a document by location, memoizing it in `doc-cache`."
+  [location doc-cache]
+  (if-let [entry (find @doc-cache location)]
+    (val entry)
+    (let [doc (load-location location)]
+      (swap! doc-cache assoc location doc)
+      doc)))
+
+;; ---------------------------------------------------------------------------
+;; Source loading for `parse`
+;; ---------------------------------------------------------------------------
+
+(defn- parse-source
+  "Returns `{:location location :doc parsed-document}` for supported inputs."
+  [source]
+  (if (or (string? source) (instance? InputStream source))
+    {:location nil :doc (parse-document source)}
+    (throw (ex-info (str "Unsupported source type: " (type source))
+                    {:type :unsupported-source
+                     :source-type (type source)}))))
+
+;; ---------------------------------------------------------------------------
+;; Reference resolution
+;; ---------------------------------------------------------------------------
+
+(defn find-anchor
+  "Finds a JSON Schema `$anchor` (or plain-name `$id` fragment) in `node`."
+  [node anchor]
+  (cond
+    (map? node)
+    (let [node-anchor (or (get node :$anchor) (get node "$anchor"))
+          node-id (or (get node :$id) (get node "$id"))]
+      (if (or (= anchor node-anchor)
+              (and (string? node-id)
+                   (str/ends-with? node-id (str "#" anchor))))
+        node
+        (some #(find-anchor % anchor) (vals node))))
+
+    (sequential? node)
+    (some #(find-anchor % anchor) node)
+
+    :else nil))
+
+(defn resolve-fragment
+  "Resolves a URI fragment against a document."
+  [doc fragment ref-str]
+  (cond
+    (or (nil? fragment) (= "" fragment)) doc
+    (str/starts-with? fragment "/") (try
+                                      (get-pointer doc fragment)
+                                      (catch Exception e
+                                        (throw (ex-info (str "Unable to resolve reference: " ref-str)
+                                                        {:type :unresolved-ref
+                                                         :ref ref-str}
+                                                        e))))
+    :else
+    (let [anchor (percent-decode fragment)
+          target (find-anchor doc anchor)]
+      (when-not target
+        (throw (ex-info (str "Unable to resolve reference: " ref-str)
+                        {:type :unresolved-ref
+                         :ref ref-str})))
+      target)))
+
+(declare resolve-node)
+
+(defn- resolve-ref-target
+  [ctx node]
+  (let [ref-str (get node "$ref")]
+    (when-not (string? ref-str)
+      (throw (ex-info (str "Invalid $ref value: " (pr-str ref-str))
+                      {:type :invalid-ref
+                       :ref ref-str})))
+    (let [[doc-part fragment] (split-ref ref-str)
+          target-location (resolve-doc-location (:location ctx) doc-part)
+          target-doc (load-document target-location (:doc-cache ctx))
+          target-node (resolve-fragment target-doc fragment ref-str)]
+      {:ref ref-str
+       :location target-location
+       :fragment fragment
+       :node target-node
+       :id [target-location fragment]})))
+
+(defn- resolve-map-node
+  [ctx node in-progress]
+  (if (ref-node? node)
+    (let [{:keys [ref location id] target :node} (resolve-ref-target ctx node)]
+      (when (contains? in-progress id)
+        (throw (ex-info (str "Circular reference detected: " ref)
+                        {:type :circular-ref
+                         :ref ref
+                         :refs (conj in-progress id)})))
+      (let [target-ctx (assoc ctx :location location)
+            resolved-target (resolve-node target-ctx target (conj in-progress id))
+            siblings (dissoc node "$ref")]
+        (if (empty? siblings)
+          resolved-target
+          (if (map? resolved-target)
+            (merge resolved-target
+                   (into {}
+                         (map (fn [[k v]]
+                                [k (resolve-node ctx v in-progress)]))
+                         siblings))
+            resolved-target))))
+    (into {}
+          (map (fn [[k v]]
+                 [k (resolve-node ctx v in-progress)]))
+          node)))
+
+(defn resolve-node
+  "Recursively resolves all `$ref`s in `node`."
+  [ctx node in-progress]
+  (cond
+    (map? node) (resolve-map-node ctx node in-progress)
+    (sequential? node) (mapv #(resolve-node ctx % in-progress) node)
+    (set? node) (into #{} (map #(resolve-node ctx % in-progress)) node)
+    :else node))
+
+(defn resolve-document
+  "Resolves all references in `doc`, whose base location is `location`."
+  [doc location]
+  (let [doc-cache (atom {location doc})
+        ctx {:location location :doc-cache doc-cache}]
+    (resolve-node ctx doc #{})))
+
+(defn parse
+  "Parses and fully resolves an OpenAPI document."
+  [source]
+  (let [{:keys [location doc]} (parse-source source)]
+    (resolve-document doc location)))
