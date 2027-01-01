@@ -74,6 +74,25 @@
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unsupported source type"
                           (v3/parse {"openapi" "3.1.0"})))))
 
+(deftest version-validation-test
+  (testing "accepts supported OpenAPI 3.x versions"
+    (doseq [version ["3.0.0" "3.0.4" "3.1.0" "3.1.1" "3.2.0" "3.2.1"]]
+      (is (= version (get (parse-map {"openapi" version}) "openapi")))))
+
+  (testing "rejects unsupported and malformed OpenAPI versions"
+    (doseq [spec [{"openapi" "2.0"}
+                  {"openapi" "3.3.0"}
+                  {"openapi" "3.1"}
+                  {"openapi" "v3.1.0"}
+                  {"openapi" 3.1}
+                  {"openapi" nil}
+                  {"swagger" "2.0"}]]
+      (let [ex (try (parse-map spec) nil (catch Exception e e))]
+        (is (some? ex))
+        (is (instance? clojure.lang.ExceptionInfo ex))
+        (is (= :unsupported-version (:type (ex-data ex))))
+        (is (re-find #"Unsupported OpenAPI version" (ex-message ex)))))))
+
 (deftest local-and-chained-refs-test
   (let [spec {"openapi" "3.0.0"
               "components"

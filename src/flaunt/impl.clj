@@ -33,21 +33,56 @@
 ;; Parsing documents
 ;; ---------------------------------------------------------------------------
 
+(defn supported-version-key
+  "Returns the supported OpenAPI feature-set keyword for `version`, or nil."
+  [version]
+  (when (string? version)
+    (when-let [[_ minor] (re-matches #"^3\.([012])\.\d+$" version)]
+      (keyword (str "3." minor)))))
+
+(defn unsupported-version-error
+  "Builds the exception thrown for an unsupported or malformed OpenAPI version."
+  [version field]
+  (ex-info (str "Unsupported OpenAPI version " (pr-str version)
+                " in field " (pr-str field)
+                "; supported versions are 3.0.x, 3.1.x, and 3.2.x")
+           {:type :unsupported-version
+            :version version
+            :field field
+            :supported-versions ["3.0.x" "3.1.x" "3.2.x"]}))
+
+(defn validate-document-version
+  "Rejects documents that declare an unsupported or malformed OpenAPI version."
+  [doc]
+  (when (map? doc)
+    (cond
+      (contains? doc "openapi")
+      (let [version (get doc "openapi")]
+        (when-not (supported-version-key version)
+          (throw (unsupported-version-error version "openapi"))))
+
+      (contains? doc "swagger")
+      (throw (unsupported-version-error (get doc "swagger") "swagger"))))
+  doc)
+
 (defn parse-document
   "Parses YAML or JSON from a string or input stream into plain Clojure data."
   [source]
   (when (and (string? source) (str/blank? source))
     (throw (ex-info "Cannot parse an empty document" {:type :parse-error})))
   (try
-    (normalize-data
-     (if (string? source)
-       (yaml/parse-string source :keywords false)
-       (yaml/parse-stream (InputStreamReader. ^InputStream source "UTF-8")
-                          :keywords false)))
+    (-> (if (string? source)
+          (yaml/parse-string source :keywords false)
+          (yaml/parse-stream (InputStreamReader. ^InputStream source "UTF-8")
+                             :keywords false))
+        normalize-data
+        validate-document-version)
     (catch Exception e
-      (throw (ex-info (str "Failed to parse YAML/JSON document: " (Exception/.getMessage e))
-                      {:type :parse-error}
-                      e)))))
+      (if (= :unsupported-version (:type (ex-data e)))
+        (throw e)
+        (throw (ex-info (str "Failed to parse YAML/JSON document: " (Exception/.getMessage e))
+                        {:type :parse-error}
+                        e))))))
 
 ;; ---------------------------------------------------------------------------
 ;; JSON pointers
@@ -616,8 +651,7 @@
   (let [{:keys [ref location id] target :node} (resolve-ref-target ctx node)]
     (if (contains? in-progress id)
       (resolve-cycle-ref ctx node ref in-progress mode)
-      (let [resolved-target (resolve-cached-target ctx location id target
-                                                   mode in-progress)]
+      (let [resolved-target (resolve-cached-target ctx location id target mode in-progress)]
         (cond
           (= mode :path-item)
           (resolve-path-item-siblings ctx node resolved-target in-progress)
@@ -684,13 +718,12 @@
     :else node))
 
 (defn oas-version
-  "Returns `:3.0` for OpenAPI 3.0.x documents and `:3.1` otherwise."
+  "Returns the supported OpenAPI feature-set keyword for `doc`, defaulting to `:3.1`."
   [doc]
-  (let [version (get doc "openapi")]
-    (if (and (string? version)
-             (re-find #"^3\.0(?:\.|$)" version))
-      :3.0
-      :3.1)))
+  (validate-document-version doc)
+  (if (and (map? doc) (contains? doc "openapi"))
+    (supported-version-key (get doc "openapi"))
+    :3.1))
 
 (defn resolve-document
   "Resolves all references in `doc`, whose base location is `location`."
