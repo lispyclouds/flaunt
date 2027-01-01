@@ -16,3 +16,8 @@
   ([source base-uri]
    (impl/resolve-document (impl/parse-source source)
                           (impl/normalize-base-location base-uri))))
+
+(comment
+  (require '[clojure.java.io :as io])
+
+  (time (parse (io/input-stream "test/bob.yaml"))))

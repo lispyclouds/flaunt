@@ -1,8 +1,7 @@
 (ns flaunt.impl
   "Internal implementation details for flaunt.
 
-  Everything in this namespace is an implementation detail and may change
-  without notice. The supported public API is `flaunt.v3/parse`."
+  Not for public use."
   (:require [babashka.http-client :as http]
             [clj-yaml.core :as yaml]
             [clojure.java.io :as io]
@@ -415,10 +414,11 @@
   (let [siblings (dissoc node "$ref")]
     (if (empty? siblings)
       resolved-target
-      (let [resolved-siblings (into {}
-                                    (map (fn [[k v]]
-                                           [k (resolve-schema-entry ctx k v in-progress)]))
-                                    siblings)]
+      (let [resolved-siblings (reduce-kv
+                               (fn [acc k v]
+                                 (assoc acc k (resolve-schema-entry ctx k v in-progress)))
+                               {}
+                               siblings)]
         (if (contains? resolved-siblings "allOf")
           (update resolved-siblings "allOf"
                   (fn [sibling-all-of]

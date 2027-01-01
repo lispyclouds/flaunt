@@ -28,6 +28,8 @@ tags:
     description: Operations for artifacts and artifact stores
   - name: resource
     description: Operations for resource and resource providers
+  - name: logger
+    description: Operations for loggers
   - name: analytics
     description: Operations for cluster analytics
   - name: observability
@@ -89,13 +91,13 @@ paths:
               examples:
                 unhealthy:
                   value:
-                    message: "Health check failed: Postgres not healthy"
+                    message: "Health check failed: DB not healthy"
 
   "/pipelines":
     get:
       operationId: PipelineList
       summary: List all pipelines filtered by group, name and status, case sensitive
-      description: Fetches all the known pipelines given the pipeline group, name and an optional status
+      description: Fetches all the known pipelines given the pipeline group and name
       tags:
         - pipeline
       x-cli-name: list
@@ -115,12 +117,6 @@ paths:
           required: false
           in: query
           description: The name of the pipeline
-          schema:
-            type: string
-        - name: status
-          required: false
-          in: query
-          description: The status of the pipeline
           schema:
             type: string
 
@@ -273,7 +269,7 @@ paths:
                   value:
                     message: "Error message"
 
-  "/pipelines/start/groups/{group}/names/{name}":
+  "/pipelines/start/groups/{group}/names/{name}/loggers/{logger}":
     post:
       operationId: PipelineStart
       summary: Starts a pipeline
@@ -296,6 +292,12 @@ paths:
           description: The name of the pipeline
           schema:
             type: string
+        - name: logger
+          required: true
+          in: path
+          description: The name of the logger to use for this run
+          schema:
+            type: string
 
       requestBody:
         description: Optional metadata map for runners. If provided must include runner/type
@@ -308,7 +310,7 @@ paths:
                 - runner/type
               properties:
                 runner/type:
-                  description: Describes which runner type a job is intended for, defaults to docker
+                  description: Describes which runner type a job is intended for, defaults to container
                   type: string
 
       responses:
@@ -505,11 +507,11 @@ paths:
                   value:
                     message: "Error message"
 
-  "/pipelines/logs/runs/{id}/offset/{offset}/lines/{lines}":
+  "/pipelines/logs/runs/{id}":
     get:
       operationId: PipelineLogs
       summary: Fetches the logs of a pipeline
-      description: Streams the pipeline logs from the DB given the pipeline run id, offset and lines to fetch
+      description: Streams the pipeline logs from the logger
       tags:
         - pipeline
       x-cli-name: logs
@@ -522,36 +524,25 @@ paths:
           description: The id of the pipeline run
           schema:
             type: string
-        - name: offset
-          required: true
-          in: path
-          description: The starting line of the logs
+        - name: follow
+          in: query
+          description: Set this to true to stream live logs
           schema:
-            type: integer
-        - name: lines
-          required: true
-          in: path
-          description: The number of lines from the starting line
-          schema:
-            type: integer
+            type: boolean
 
       responses:
         "200":
           description: Logs of the pipeline run
           content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: Logs not found
+          content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PipelineLogsResponse"
-              examples:
-                success:
-                  value:
-                    message:
-                      - "[bob] log line 1"
-                      - "log line 2"
-                      - "log line 3"
-                      - "log line 4"
-                      - "[bob] log line 5"
-                      - "log line 6"
+                $ref: "#/components/schemas/SimpleResponse"
         "500":
           description: Failed log fetch
           content:
@@ -999,52 +990,128 @@ paths:
                   value:
                     message: "Error message"
 
-  "/query":
+  "/loggers":
     get:
-      operationId: Query
-      summary: Runs a query on XTDB, intended for point in time analytics
-      description: Runs a direct xt datalog read query on the DB, useful for arbitrary analytics and point in time queries
+      operationId: LoggerList
+      summary: Lists all registered loggers by name
+      description: Lists all registered loggers by name
       tags:
-        - analytics
-      x-cli-name: run
-      x-cli-group: query
+        - logger
+      x-cli-name: list
+      x-cli-group: loggers
+      x-cli-aliases:
+        - ls
+        - get
 
       parameters:
-        - name: q
-          description: Query to execute
-          required: true
-          in: query
-          schema:
-            type: string
-        - name: t
-          description: Point in time
+        - name: name
           required: false
           in: query
+          description: The name of the logger to filter by
           schema:
             type: string
-            format: date-time
 
       responses:
         "200":
-          description: Successful query
+          description: List of loggers
           content:
             application/json:
               schema:
-                type: object
-              examples:
-                sucess:
-                  value: []
-
+                $ref: "#/components/schemas/LoggersResponse"
         "500":
-          description: Failed query
+          description: Failed listing loggers
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SimpleResponse"
               examples:
-                unhealthy:
+                failure:
                   value:
-                    message: "Query failed: <Error>"
+                    message: "Error message"
+
+    post:
+      operationId: LoggerCreate
+      summary: Creates an logger with its name and attributes
+      description: Submits a new logger creation request given the name and url
+      tags:
+        - logger
+      x-cli-name: create
+      x-cli-group: loggers
+
+      requestBody:
+        description: The attributes of the logger
+        required: true
+        x-cli-name: spec
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoggerAttributes"
+            examples:
+              attributes:
+                value:
+                  url: "http://my-logger:8002"
+
+      responses:
+        "202":
+          description: Successfully created a logger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleResponse"
+              examples:
+                success:
+                  value:
+                    message: "Ok"
+        "500":
+          description: Failed to create a logger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleResponse"
+              examples:
+                failure:
+                  value:
+                    message: "Logger may already be registered"
+
+  "/loggers/{name}":
+    delete:
+      operationId: LoggerDelete
+      summary: Deletes an logger by name
+      description: Submits a logger deletion request given the name
+      tags:
+        - logger
+      x-cli-name: delete
+      x-cli-group: loggers
+
+      parameters:
+        - name: name
+          required: true
+          in: path
+          description: Unique name of the logger
+          schema:
+            type: string
+
+      responses:
+        "202":
+          description: Successfully delete a logger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleResponse"
+              examples:
+                success:
+                  value:
+                    message: "Ok"
+        "500":
+          description: Failed deleting logger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleResponse"
+              examples:
+                failure:
+                  value:
+                    message: "Error message"
 
   "/events":
     get:
@@ -1315,19 +1382,6 @@ components:
                   pattern: ^(\d+)([KMGTPE]i{0,1})$
                   description: The memory value in bytes. Eg 1Gi, 4096Mi, 1Ti, 1024Ki, 5Ei
 
-    StringList:
-      type: array
-      items:
-        type: string
-
-    PipelineLogsResponse:
-      type: object
-      required:
-        - message
-      properties:
-        message:
-          $ref: "#/components/schemas/StringList"
-
     PipelinesResponse:
       type: object
       required:
@@ -1409,6 +1463,29 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ArtifactStoreAttributes"
+
+    LoggerAttributes:
+      type: object
+      required:
+        - name
+        - url
+      properties:
+        name:
+          type: string
+          description: Unique name of the logger
+        url:
+          type: string
+          description: The reachable URL from Bob for the logger
+
+    LoggersResponse:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: array
+          items:
+            $ref: "#/components/schemas/LoggerAttributes"
 
     EventsResponse:
       type: object
