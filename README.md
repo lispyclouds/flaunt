@@ -2,12 +2,20 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat)](https://choosealicense.com/licenses/mit/)
 [![bb compatible](https://raw.githubusercontent.com/babashka/babashka/master/logo/badge.svg)](https://book.babashka.org#badges)
+[![](https://github.com/lispyclouds/flaunt/workflows/Tests/badge.svg)](https://github.com/lispyclouds/flaunt/actions?query=workflow%3ATests)
 
-A simple pure Clojure OpenAPI 3+ parser which resolves all OpenAPI references into a fully inlined Clojure map.
+A simple pure Clojure OpenAPI 3+ loader which resolves all OpenAPI references into a fully inlined Clojure map.
+
+## Rationale
+
+- It is a simple, lightweight library that does the minimum work of resolving refs and producing pure, complete data which can be processed by idiomatic Clojure machinery.
+- It does not use any unnecessary abstractions to allow for clojure's idiomatic consumption.
+- It does not do spec validations, there are already plenty of tools for that. It only guards what is needed for parsing and ref resolution, such as supported OpenAPI versions.
+- Unlike other OpenAPI libraries, it has no extra Java dependencies, is minimal, and is data in / data out. This makes it Babashka compatible and means it should rarely have breaking changes.
 
 ## Requirements
 
-- Babashka or the Clojure JVM runtime, latest recommended
+Babashka or JVM Clojure, latest recommended
 
 ## Usage
 
@@ -17,7 +25,7 @@ Add this to your `bb.edn` or `deps.edn`:
 {:deps {io.github.lispyclouds/flaunt {:git/sha "COMMIT SHA"}}}
 ```
 
-Sample babashka usage:
+In bb:
 
 ```console
 bb -Sdeps '{:deps {io.github.lispyclouds/flaunt {:git/sha "COMMIT SHA"}}}' -e "(require '[flaunt.v3 :as v3]) (v3/parse (slurp \"test/api.yaml\"))"
