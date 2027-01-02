@@ -27,14 +27,14 @@
                                                             target-location
                                                             mode
                                                             (:doc-cache ctx)
-                                                            (:remote? ctx)
+                                                            (:remote ctx)
                                                             ref-str
                                                             base-location)
           {:keys [node path resource]}
           (registry/resolve-target (:registry ctx) target-resource fragment-part ref-str)]
       {:ref ref-str
        :base-uri (:base-uri resource)
-       :remote? (:remote? resource)
+       :remote (:remote resource)
        :location target-location
        :fragment fragment-part
        :node node

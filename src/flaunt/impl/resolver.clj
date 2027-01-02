@@ -76,10 +76,10 @@
   (let [siblings (dissoc node "$ref")]
     (if (empty? siblings)
       resolved-target
-      (let [has-all-of? (contains? siblings "allOf")
+      (let [has-all-of (contains? siblings "allOf")
             other-siblings (dissoc siblings "allOf")
             resolved-other (resolve-node ctx other-siblings in-progress :schema path)
-            resolved-all-of (when has-all-of?
+            resolved-all-of (when has-all-of
                               (let [all-of (get siblings "allOf")]
                                 (if (sequential? all-of)
                                   (mapv (fn [idx item]
@@ -89,7 +89,7 @@
                                         all-of)
                                   (resolve-node ctx all-of in-progress :schema
                                                 (conj path "allOf" 1)))))]
-        (if has-all-of?
+        (if has-all-of
           (assoc resolved-other "allOf"
                  (if (sequential? resolved-all-of)
                    (into [resolved-target] resolved-all-of)
@@ -153,7 +153,7 @@
 
 (defn- resolve-cached-target
   "Resolves a reference target, caching results that do not encounter cycles."
-  [ctx base-uri remote? id target target-mode in-progress path]
+  [ctx base-uri remote id target target-mode in-progress path]
   (let [cache (:resolved-cache ctx)
         cache-key [id target-mode]]
     (if-let [entry (find @cache cache-key)]
@@ -162,7 +162,7 @@
             before @cycle-count
             resolved (resolve-node (assoc ctx
                                           :base-uri base-uri
-                                          :remote? remote?)
+                                          :remote remote)
                                    target
                                    (conj in-progress id)
                                    target-mode
@@ -174,14 +174,14 @@
 (defn- resolve-ref-node
   "Resolves a reference node according to the active OpenAPI version and context."
   [ctx node in-progress mode path]
-  (let [{:keys [ref base-uri remote? id] target :node}
+  (let [{:keys [ref base-uri remote id] target :node}
         (reference/resolve-ref-target ctx node mode)]
     (if (contains? in-progress id)
       (resolve-cycle-ref ctx node (cycle-marker-ref ctx id ref) in-progress mode path)
       (let [target-path (schema-target-path ctx node mode path)]
         (when-not (contains? @(:target-paths ctx) id)
           (swap! (:target-paths ctx) assoc id target-path))
-        (let [resolved-target (resolve-cached-target ctx base-uri remote? id target
+        (let [resolved-target (resolve-cached-target ctx base-uri remote id target
                                                      mode in-progress target-path)]
           (cond
             (= mode :path-item)
@@ -266,7 +266,7 @@
         cycle-count (atom 0)
         ctx {:registry resource-registry
              :base-uri (:base-uri root-resource)
-             :remote? (:remote? root-resource)
+             :remote (:remote root-resource)
              :root-document-id (:document-id root-resource)
              :target-paths target-paths
              :doc-cache doc-cache

@@ -118,7 +118,7 @@
   [registry document-id node path current-key id]
   (let [current-resource (get-in @registry [:resources current-key])
         current-base (:base-uri current-resource)
-        current-remote? (:remote? current-resource)
+        current-remote (:remote current-resource)
         [doc-part fragment-part] (location/split-fragment id)
         resolved (location/resolve-doc-location current-base doc-part)
         existing-key (get-in @registry [:aliases resolved])
@@ -139,7 +139,7 @@
                            :node node
                            :base-uri resolved
                            :parent-key current-key
-                           :remote? current-remote?
+                           :remote current-remote
                            :anchors {}}))
     (when (and (seq fragment-part)
                (not (str/starts-with? fragment-part "/")))
@@ -147,8 +147,8 @@
     key))
 
 (defn- scan-schema-resource!
-  [registry document-id node path current-key skip-id?]
-  (let [current-key (if skip-id?
+  [registry document-id node path current-key skip-id]
+  (let [current-key (if skip-id
                       current-key
                       (if-let [id (schema-id node)]
                         (resolve-schema-resource! registry document-id node path current-key id)
@@ -173,13 +173,13 @@
     :else nil))
 
 (defn- scan-node!
-  [registry document-id node mode path current-key skip-id?]
+  [registry document-id node mode path current-key skip-id]
   (cond
     (= mode :data) nil
 
     (map? node)
     (let [current-key (if (= mode :schema)
-                        (scan-schema-resource! registry document-id node path current-key skip-id?)
+                        (scan-schema-resource! registry document-id node path current-key skip-id)
                         current-key)]
       (cond
         (= mode :paths)
@@ -234,7 +234,7 @@
                                         :node doc
                                         :base-uri base-uri
                                         :parent-key nil
-                                        :remote? (location/http-url? location)
+                                        :remote (location/http-url? location)
                                         :anchors {}})]
       (add-alias! registry location key)
       (when-let [anchor (:anchor root-id)]
@@ -253,14 +253,14 @@
 
   Remote referrers may only access remote resources; this applies after
   registry lookup so embedded resources are still reachable."
-  [registry location mode doc-cache referrer-remote? ref-str base-location]
+  [registry location mode doc-cache referrer-remote ref-str base-location]
   (if-let [resource (resource-for-uri registry location)]
     (do
-      (when (and referrer-remote? (not (:remote? resource)))
+      (when (and referrer-remote (not (:remote resource)))
         (throw (disallowed-ref-error ref-str base-location location)))
       resource)
     (do
-      (when (and referrer-remote? (not (location/http-url? location)))
+      (when (and referrer-remote (not (location/http-url? location)))
         (throw (disallowed-ref-error ref-str base-location location)))
       (let [doc (loader/load-document location doc-cache)]
         (register-document! registry doc location mode)
