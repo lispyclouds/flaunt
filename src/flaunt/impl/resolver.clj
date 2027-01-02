@@ -3,6 +3,7 @@
   (:require [clojure.string :as str]
             [flaunt.impl.document :as document]
             [flaunt.impl.reference :as reference]
+            [flaunt.impl.registry :as registry]
             [flaunt.impl.spec :as spec]))
 
 (declare resolve-node)
@@ -108,14 +109,14 @@
 
 (defn- resolve-cached-target
   "Resolves a reference target, caching results that do not encounter cycles."
-  [ctx location id target target-mode in-progress]
+  [ctx base-uri id target target-mode in-progress]
   (let [cache (:resolved-cache ctx)
         cache-key [id target-mode]]
     (if-let [entry (find @cache cache-key)]
       (val entry)
       (let [cycle-count (:cycle-count ctx)
             before @cycle-count
-            resolved (resolve-node (assoc ctx :location location)
+            resolved (resolve-node (assoc ctx :base-uri base-uri)
                                    target
                                    (conj in-progress id)
                                    target-mode)]
@@ -126,10 +127,11 @@
 (defn- resolve-ref-node
   "Resolves a reference node according to the active OpenAPI version and context."
   [ctx node in-progress mode]
-  (let [{:keys [ref location id] target :node} (reference/resolve-ref-target ctx node)]
+  (let [{:keys [ref base-uri id] target :node}
+        (reference/resolve-ref-target ctx node mode)]
     (if (contains? in-progress id)
       (resolve-cycle-ref ctx node ref in-progress mode)
-      (let [resolved-target (resolve-cached-target ctx location id target mode in-progress)]
+      (let [resolved-target (resolve-cached-target ctx base-uri id target mode in-progress)]
         (cond
           (= mode :path-item)
           (resolve-path-item-siblings ctx node resolved-target in-progress)
@@ -174,34 +176,40 @@
 (defn resolve-node
   "Recursively resolves all `$ref`s in `node`."
   [ctx node in-progress mode]
-  (cond
-    (= mode :data) node
-    (map? node) (cond
-                  (and (contains? spec/ref-modes mode) (reference/ref-node? node))
-                  (resolve-ref-node ctx node in-progress mode)
+  (let [ctx (if (and (= mode :schema) (map? node))
+              (registry/enter-schema-context ctx node)
+              ctx)]
+    (cond
+      (= mode :data) node
+      (map? node) (cond
+                    (and (contains? spec/ref-modes mode) (reference/ref-node? node))
+                    (resolve-ref-node ctx node in-progress mode)
 
-                  (= mode :paths)
-                  (resolve-path-map ctx node in-progress)
+                    (= mode :paths)
+                    (resolve-path-map ctx node in-progress)
 
-                  (= mode :callback)
-                  (resolve-callback-map ctx node in-progress)
+                    (= mode :callback)
+                    (resolve-callback-map ctx node in-progress)
 
-                  (= mode :responses)
-                  (resolve-responses-map ctx node in-progress)
+                    (= mode :responses)
+                    (resolve-responses-map ctx node in-progress)
 
-                  :else
-                  (resolve-object-fields-node ctx node in-progress mode))
-    (sequential? node) (mapv #(resolve-node ctx % in-progress mode) node)
-    (set? node) (into #{} (map #(resolve-node ctx % in-progress mode)) node)
-    :else node))
+                    :else
+                    (resolve-object-fields-node ctx node in-progress mode))
+      (sequential? node) (mapv #(resolve-node ctx % in-progress mode) node)
+      (set? node) (into #{} (map #(resolve-node ctx % in-progress mode)) node)
+      :else node)))
 
 (defn resolve-document
   "Resolves all references in `doc`, whose base location is `location`."
   [doc location]
-  (let [doc-cache (atom {location doc})
+  (let [resource-registry (registry/make-registry)
+        root-resource (registry/register-document! resource-registry doc location :openapi)
+        doc-cache (atom {location doc})
         resolved-cache (atom {})
         cycle-count (atom 0)
-        ctx {:location location
+        ctx {:registry resource-registry
+             :base-uri (:base-uri root-resource)
              :doc-cache doc-cache
              :resolved-cache resolved-cache
              :cycle-count cycle-count

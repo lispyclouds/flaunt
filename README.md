@@ -56,6 +56,7 @@ An optional `base-uri` string or `java.net.URI` can be passed to resolve relativ
 
 - Parses YAML and JSON documents.
 - Resolves local, external file, and HTTP(S) refs, including chained refs, JSON Pointers, and anchors.
+- Supports OpenAPI 3.2 `$self` and schema `$id`/`$anchor` resources with per-resource anchor scoping.
 - Returns plain Clojure data only: maps, vectors, sets, and scalars.
 - Circular references resolve to finite data with a `$ref` marker at each cycle back-edge.
 - Supports OpenAPI `3.0.x`, `3.1.x`, and `3.2.x`; unsupported or malformed versions throw `ExceptionInfo`.

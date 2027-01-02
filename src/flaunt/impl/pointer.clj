@@ -47,16 +47,17 @@
                 k))
             (keys m)))))
 
-(defn get-pointer
-  "Resolves a JSON Pointer against `doc`."
+(defn locate-pointer
+  "Resolves a JSON Pointer against `doc`, returning the node and traversed path."
   [doc pointer]
   (reduce
-   (fn [node segment]
+   (fn [{:keys [node path]} segment]
      (cond
        (map? node)
        (let [k (segment->key node segment)]
          (if (and (some? k) (contains? node k))
-           (get node k)
+           {:node (get node k)
+            :path (conj path k)}
            (throw (ex-info (str "JSON pointer segment not found: " segment)
                            {:type :unresolved-ref
                             :pointer pointer
@@ -71,7 +72,8 @@
                                       :pointer pointer
                                       :segment segment}))))]
          (if (and (<= 0 idx) (< idx (count node)))
-           (nth node idx)
+           {:node (nth node idx)
+            :path (conj path idx)}
            (throw (ex-info (str "JSON pointer array index out of bounds: " segment)
                            {:type :unresolved-ref
                             :pointer pointer
@@ -82,5 +84,5 @@
                        {:type :unresolved-ref
                         :pointer pointer
                         :segment segment}))))
-   doc
+   {:node doc :path []}
    (pointer->segments pointer)))

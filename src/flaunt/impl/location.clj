@@ -13,6 +13,21 @@
   [s]
   (and (string? s) (re-find #"(?i)^file:" s)))
 
+(defn absolute-uri?
+  "Returns true for an absolute URI, including non-file schemes such as `urn:`."
+  [s]
+  (and (string? s)
+       (re-find #"^[A-Za-z][A-Za-z0-9+.-]*:" s)
+       (not (re-find #"^[A-Za-z]:[\\/]" s))))
+
+(defn split-fragment
+  "Splits a URI reference into `[document-part fragment]`."
+  [ref-str]
+  (let [parts (str/split ref-str #"#" 2)]
+    (if (= 1 (count parts))
+      [(first parts) nil]
+      [(first parts) (second parts)])))
+
 (defn allowed-target?
   "Returns true when resolving `target-location` from `base-location` is allowed."
   [base-location target-location]
@@ -73,12 +88,10 @@
       :else
       (normalize-file-path path))))
 
-(defn- resolve-http-part
-  "Resolves a relative HTTP reference against a base URL."
-  [base-location ^String doc-part]
-  (if (and base-location (http-url? base-location))
-    (URI/.toString (URI/.resolve (URI. ^String base-location) doc-part))
-    doc-part))
+(defn- resolve-uri-part
+  "Resolves a relative URI reference against an absolute URI base."
+  [^String base-location ^String doc-part]
+  (URI/.toString (URI/.resolve (URI. base-location) doc-part)))
 
 (defn resolve-doc-location
   "Resolves the document part of a reference against the current location."
@@ -87,7 +100,11 @@
     (or (nil? doc-part) (= "" doc-part)) base-location
     (http-url? doc-part) doc-part
     (file-url? doc-part) (normalize-file-path (str (url->file doc-part)))
-    (and base-location (http-url? base-location)) (resolve-http-part base-location doc-part)
+    (absolute-uri? doc-part) doc-part
+    (and base-location (http-url? base-location))
+    (resolve-uri-part base-location doc-part)
+    (and base-location (absolute-uri? base-location))
+    (resolve-uri-part base-location doc-part)
     :else (resolve-file-part base-location doc-part)))
 
 (defn normalize-base-location
