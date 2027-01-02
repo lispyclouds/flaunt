@@ -117,6 +117,42 @@
   (and (string? k)
        (str/starts-with? k "x-")))
 
+(defn map-mode?
+  "Returns true when `mode` describes a map of typed children."
+  [mode]
+  (and (vector? mode) (= :map (first mode))))
+
+(defn children
+  "Returns `[key value mode]` entries for traversable children of `node`."
+  [mode node]
+  (when (map? node)
+    (cond
+      (map-mode? mode)
+      (let [child-mode (second mode)]
+        (map (fn [[k v]] [k v child-mode]) node))
+
+      (= mode :paths)
+      (for [[k v] node
+            :when (and (string? k) (str/starts-with? k "/"))]
+        [k v :path-item])
+
+      (= mode :callback)
+      (for [[k v] node
+            :when (not (extension-key? k))]
+        [k v :path-item])
+
+      (= mode :responses)
+      (for [[k v] node
+            :when (not (extension-key? k))]
+        [k v :response])
+
+      :else
+      (let [fields (get object-fields mode)]
+        (for [[k v] node
+              :let [descriptor (get fields k)]
+              :when (and descriptor (not (extension-key? k)))]
+          [k v descriptor])))))
+
 (defn ref-sibling-keys
   "Returns the Reference Object sibling keys allowed for a target object type."
   [mode]

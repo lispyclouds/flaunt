@@ -21,54 +21,13 @@
     (str "#/" (str/join "/" (map escape-pointer-token path)))
     "#"))
 
-(defn- resolve-map-values
-  "Resolves every value in a map of typed OpenAPI or Schema Objects."
+(defn- resolve-map-children
+  "Resolves traversable children of an OpenAPI or Schema Object map."
   [ctx node in-progress mode path]
-  (if (map? node)
-    (reduce-kv (fn [acc k v]
-                 (assoc acc k (resolve-node ctx v in-progress mode (conj path k))))
-               {}
-               node)
-    node))
-
-(defn- resolve-path-map
-  "Resolves path items in a Paths Object map."
-  [ctx node in-progress path]
-  (if (map? node)
-    (reduce-kv (fn [acc k v]
-                 (assoc acc k
-                        (if (and (string? k) (str/starts-with? k "/"))
-                          (resolve-node ctx v in-progress :path-item (conj path k))
-                          v)))
-               {}
-               node)
-    node))
-
-(defn- resolve-callback-map
-  "Resolves path items in a Callback Object map."
-  [ctx node in-progress path]
-  (if (map? node)
-    (reduce-kv (fn [acc k v]
-                 (assoc acc k
-                        (if (spec/extension-key? k)
-                          v
-                          (resolve-node ctx v in-progress :path-item (conj path k)))))
-               {}
-               node)
-    node))
-
-(defn- resolve-responses-map
-  "Resolves response entries in a Responses Object map."
-  [ctx node in-progress path]
-  (if (map? node)
-    (reduce-kv (fn [acc k v]
-                 (assoc acc k
-                        (if (spec/extension-key? k)
-                          v
-                          (resolve-node ctx v in-progress :response (conj path k)))))
-               {}
-               node)
-    node))
+  (reduce (fn [acc [k v child-mode]]
+            (assoc acc k (resolve-node ctx v in-progress child-mode (conj path k))))
+          node
+          (spec/children mode node)))
 
 (defn- resolve-schema-ref-siblings
   "Resolves OpenAPI 3.1 schema `$ref` siblings alongside the target."
@@ -196,34 +155,6 @@
             :else
             (resolve-reference-object-siblings node resolved-target mode)))))))
 
-(defn- resolve-field
-  "Resolves a field value according to its traversal descriptor."
-  [ctx value in-progress descriptor path]
-  (cond
-    (keyword? descriptor)
-    (resolve-node ctx value in-progress descriptor path)
-
-    (and (vector? descriptor) (= :map (first descriptor)))
-    (resolve-map-values ctx value in-progress (second descriptor) path)
-
-    :else value))
-
-(defn- resolve-object-fields-node
-  "Resolves known nested fields in an OpenAPI or Schema Object map."
-  [ctx node in-progress mode path]
-  (let [fields (get spec/object-fields mode)]
-    (if (and fields (map? node))
-      (reduce-kv
-       (fn [acc k v]
-         (if (spec/extension-key? k)
-           acc
-           (if-let [descriptor (get fields k)]
-             (assoc acc k (resolve-field ctx v in-progress descriptor (conj path k)))
-             acc)))
-       node
-       node)
-      node)))
-
 (defn resolve-node
   "Recursively resolves all `$ref`s in `node` at `path` in the output."
   [ctx node in-progress mode path]
@@ -232,21 +163,10 @@
               ctx)]
     (cond
       (= mode :data) node
-      (map? node) (cond
-                    (and (contains? spec/ref-modes mode) (reference/ref-node? node))
+      (map? node) (if (and (contains? spec/ref-modes mode) (reference/ref-node? node))
                     (resolve-ref-node ctx node in-progress mode path)
-
-                    (= mode :paths)
-                    (resolve-path-map ctx node in-progress path)
-
-                    (= mode :callback)
-                    (resolve-callback-map ctx node in-progress path)
-
-                    (= mode :responses)
-                    (resolve-responses-map ctx node in-progress path)
-
-                    :else
-                    (resolve-object-fields-node ctx node in-progress mode path))
+                    (resolve-map-children ctx node in-progress mode path))
+      (spec/map-mode? mode) node
       (sequential? node)
       (mapv (fn [idx item]
               (resolve-node ctx item in-progress mode (conj path idx)))

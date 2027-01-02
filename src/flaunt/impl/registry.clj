@@ -159,19 +159,6 @@
 
 (declare scan-node!)
 
-(defn- scan-field!
-  [registry document-id node descriptor path current-key]
-  (cond
-    (keyword? descriptor)
-    (scan-node! registry document-id node descriptor path current-key false)
-
-    (and (vector? descriptor) (= :map (first descriptor)))
-    (when (map? node)
-      (doseq [[k v] node]
-        (scan-node! registry document-id v (second descriptor) (conj path k) current-key false)))
-
-    :else nil))
-
 (defn- scan-node!
   [registry document-id node mode path current-key skip-id]
   (cond
@@ -181,29 +168,10 @@
     (let [current-key (if (= mode :schema)
                         (scan-schema-resource! registry document-id node path current-key skip-id)
                         current-key)]
-      (cond
-        (= mode :paths)
-        (doseq [[k v] node
-                :when (and (string? k) (str/starts-with? k "/"))]
-          (scan-node! registry document-id v :path-item (conj path k) current-key false))
+      (doseq [[k v child-mode] (spec/children mode node)]
+        (scan-node! registry document-id v child-mode (conj path k) current-key false)))
 
-        (= mode :callback)
-        (doseq [[k v] node
-                :when (not (spec/extension-key? k))]
-          (scan-node! registry document-id v :path-item (conj path k) current-key false))
-
-        (= mode :responses)
-        (doseq [[k v] node
-                :when (not (spec/extension-key? k))]
-          (scan-node! registry document-id v :response (conj path k) current-key false))
-
-        :else
-        (let [fields (get spec/object-fields mode)]
-          (when fields
-            (doseq [[k v] node
-                    :let [descriptor (get fields k)]
-                    :when descriptor]
-              (scan-field! registry document-id v descriptor (conj path k) current-key))))))
+    (spec/map-mode? mode) nil
 
     (sequential? node)
     (doseq [[idx v] (map-indexed vector node)]
@@ -262,7 +230,7 @@
     (do
       (when (and referrer-remote (not (location/http-url? location)))
         (throw (disallowed-ref-error ref-str base-location location)))
-      (let [doc (loader/load-document location)]
+      (let [doc (loader/load-location location)]
         (register-document! registry doc location mode)
         (resource-for-uri registry location)))))
 

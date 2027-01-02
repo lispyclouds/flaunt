@@ -34,8 +34,3 @@
   (if (location/http-url? location)
     (load-from-url location)
     (load-from-file location)))
-
-(defn load-document
-  "Loads a document by location."
-  [location]
-  (load-location location))
