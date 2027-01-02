@@ -109,14 +109,16 @@
 
 (defn- resolve-cached-target
   "Resolves a reference target, caching results that do not encounter cycles."
-  [ctx base-uri id target target-mode in-progress]
+  [ctx base-uri remote? id target target-mode in-progress]
   (let [cache (:resolved-cache ctx)
         cache-key [id target-mode]]
     (if-let [entry (find @cache cache-key)]
       (val entry)
       (let [cycle-count (:cycle-count ctx)
             before @cycle-count
-            resolved (resolve-node (assoc ctx :base-uri base-uri)
+            resolved (resolve-node (assoc ctx
+                                          :base-uri base-uri
+                                          :remote? remote?)
                                    target
                                    (conj in-progress id)
                                    target-mode)]
@@ -127,11 +129,11 @@
 (defn- resolve-ref-node
   "Resolves a reference node according to the active OpenAPI version and context."
   [ctx node in-progress mode]
-  (let [{:keys [ref base-uri id] target :node}
+  (let [{:keys [ref base-uri remote? id] target :node}
         (reference/resolve-ref-target ctx node mode)]
     (if (contains? in-progress id)
       (resolve-cycle-ref ctx node ref in-progress mode)
-      (let [resolved-target (resolve-cached-target ctx base-uri id target mode in-progress)]
+      (let [resolved-target (resolve-cached-target ctx base-uri remote? id target mode in-progress)]
         (cond
           (= mode :path-item)
           (resolve-path-item-siblings ctx node resolved-target in-progress)
@@ -210,6 +212,7 @@
         cycle-count (atom 0)
         ctx {:registry resource-registry
              :base-uri (:base-uri root-resource)
+             :remote? (:remote? root-resource)
              :doc-cache doc-cache
              :resolved-cache resolved-cache
              :cycle-count cycle-count

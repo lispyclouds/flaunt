@@ -74,15 +74,13 @@
   (when-let [key (get-in @registry [:aliases uri])]
     (get-in @registry [:resources key])))
 
-(defn- ensure-allowed-uri!
-  [base-location target-location uri field]
-  (when-not (location/allowed-target? base-location target-location)
-    (throw (ex-info (str "HTTP(S) documents may only reference HTTP(S) locations: " uri)
-                    {:type :disallowed-ref
-                     :ref uri
-                     :field field
-                     :base-location base-location
-                     :target-location target-location}))))
+(defn- disallowed-ref-error
+  [ref-str base-location target-location]
+  (ex-info (str "HTTP(S) documents may only reference HTTP(S) locations: " ref-str)
+           {:type :disallowed-ref
+            :ref ref-str
+            :base-location base-location
+            :target-location target-location}))
 
 (defn- resolve-self-base
   "Resolves an OAS 3.2 root `$self` URI against the retrieval location."
@@ -91,10 +89,8 @@
     (if (and (= :3.2 (document/oas-version doc))
              (string? self-uri)
              (not (str/blank? self-uri)))
-      (let [[doc-part _] (location/split-fragment self-uri)
-            resolved (location/resolve-doc-location location doc-part)]
-        (ensure-allowed-uri! location resolved self-uri "$self")
-        resolved)
+      (let [[doc-part _] (location/split-fragment self-uri)]
+        (location/resolve-doc-location location doc-part))
       location)))
 
 (defn- resolve-root-schema-id
@@ -104,7 +100,6 @@
           resolved (if (str/blank? doc-part)
                      location
                      (location/resolve-doc-location location doc-part))]
-      (ensure-allowed-uri! location resolved id "$id")
       {:base-uri resolved
        :anchor fragment-part})))
 
@@ -123,32 +118,33 @@
   [registry document-id node path current-key id]
   (let [current-resource (get-in @registry [:resources current-key])
         current-base (:base-uri current-resource)
+        current-remote? (:remote? current-resource)
         [doc-part fragment-part] (location/split-fragment id)
-        resolved (location/resolve-doc-location current-base doc-part)]
-    (ensure-allowed-uri! current-base resolved id "$id")
-    (let [existing-key (get-in @registry [:aliases resolved])
-          key (cond
-                (= existing-key current-key)
-                current-key
+        resolved (location/resolve-doc-location current-base doc-part)
+        existing-key (get-in @registry [:aliases resolved])
+        key (cond
+              (= existing-key current-key)
+              current-key
 
-                existing-key
-                (throw (duplicate-resource-error resolved existing-key [document-id path]))
+              existing-key
+              (throw (duplicate-resource-error resolved existing-key [document-id path]))
 
-                :else
-                [document-id path])]
-      (when-not (= key current-key)
-        (register-resource! registry
-                            {:key key
-                             :document-id document-id
-                             :path path
-                             :node node
-                             :base-uri resolved
-                             :parent-key current-key
-                             :anchors {}}))
-      (when (and (seq fragment-part)
-                 (not (str/starts-with? fragment-part "/")))
-        (add-anchor! registry key fragment-part node path))
-      key)))
+              :else
+              [document-id path])]
+    (when-not (= key current-key)
+      (register-resource! registry
+                          {:key key
+                           :document-id document-id
+                           :path path
+                           :node node
+                           :base-uri resolved
+                           :parent-key current-key
+                           :remote? current-remote?
+                           :anchors {}}))
+    (when (and (seq fragment-part)
+               (not (str/starts-with? fragment-part "/")))
+      (add-anchor! registry key fragment-part node path))
+    key))
 
 (defn- scan-schema-resource!
   [registry document-id node path current-key skip-id?]
@@ -238,6 +234,7 @@
                                         :node doc
                                         :base-uri base-uri
                                         :parent-key nil
+                                        :remote? (location/http-url? location)
                                         :anchors {}})]
       (add-alias! registry location key)
       (when-let [anchor (:anchor root-id)]
@@ -252,12 +249,22 @@
       (get-in @registry [:resources (:key resource)]))))
 
 (defn load-document-resource!
-  "Loads and registers the document at `location` when it is not already known."
-  [registry location mode doc-cache]
-  (or (resource-for-uri registry location)
+  "Looks up the resource at `location`, loading it when needed.
+
+  Remote referrers may only access remote resources; this applies after
+  registry lookup so embedded resources are still reachable."
+  [registry location mode doc-cache referrer-remote? ref-str base-location]
+  (if-let [resource (resource-for-uri registry location)]
+    (do
+      (when (and referrer-remote? (not (:remote? resource)))
+        (throw (disallowed-ref-error ref-str base-location location)))
+      resource)
+    (do
+      (when (and referrer-remote? (not (location/http-url? location)))
+        (throw (disallowed-ref-error ref-str base-location location)))
       (let [doc (loader/load-document location doc-cache)]
         (register-document! registry doc location mode)
-        (resource-for-uri registry location))))
+        (resource-for-uri registry location)))))
 
 (defn- find-resource-for-path
   [registry document-id path fallback]
@@ -293,6 +300,5 @@
         ctx
         (let [[doc-part _] (location/split-fragment id)
               resolved (location/resolve-doc-location base-uri doc-part)]
-          (ensure-allowed-uri! base-uri resolved id "$id")
           (assoc ctx :base-uri resolved))))
     ctx))

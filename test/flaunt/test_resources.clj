@@ -87,15 +87,29 @@
           (is (= {"type" "string"}
                  (get-in parsed ["components" "schemas" "UserRef"])))))))
 
-  (testing "HTTP(S) documents cannot set a non-HTTP $self"
+  (testing "HTTP(S) documents may declare non-HTTP $self identifiers"
     (let [source (str "openapi: 3.2.0\n"
-                      "$self: 'file:///tmp/flaunt-secret.yaml'\n")
+                      "$self: 'urn:example:spec'\n"
+                      "components:\n"
+                      "  schemas:\n"
+                      "    A:\n"
+                      "      type: string\n")
+          parsed (v3/parse source "https://example.com/api.yaml")]
+      (is (= "string"
+             (get-in parsed ["components" "schemas" "A" "type"])))))
+
+  (testing "a non-HTTP $self does not allow reads from disk"
+    (let [source (str "openapi: 3.2.0\n"
+                      "$self: 'file:///tmp/flaunt-should-not-load/base.yaml'\n"
+                      "components:\n"
+                      "  schemas:\n"
+                      "    Secret:\n"
+                      "      $ref: 'secret.yaml'\n")
           ex (try (v3/parse source "https://example.com/api.yaml")
                   nil
                   (catch Exception e e))]
       (is (instance? clojure.lang.ExceptionInfo ex))
-      (is (= :disallowed-ref (:type (ex-data ex))))
-      (is (= "$self" (:field (ex-data ex)))))))
+      (is (= :disallowed-ref (:type (ex-data ex)))))))
 
 (deftest id-resource-test
   (testing "nested $id resources resolve relative refs and local pointers"
@@ -278,16 +292,45 @@
         (is (= "string"
                (get-in parsed ["components" "schemas" "Ref" "properties" "name" "type"])))))))
 
-(deftest remote-id-security-test
-  (testing "HTTP(S) documents cannot declare non-HTTP $id resources"
+(deftest remote-urn-id-test
+  (testing "HTTP(S) documents may declare non-HTTP $id resources"
     (let [source (str "openapi: 3.1.0\n"
                       "components:\n"
                       "  schemas:\n"
-                      "    Bad:\n"
-                      "      $id: 'file:///tmp/flaunt-secret.yaml'\n")
+                      "    A:\n"
+                      "      $id: 'urn:example:a'\n"
+                      "      type: string\n")
+          parsed (v3/parse source "https://example.com/api.yaml")]
+      (is (= "string"
+             (get-in parsed ["components" "schemas" "A" "type"])))))
+
+  (testing "remote documents can still resolve their own embedded urn resource"
+    (let [source (str "openapi: 3.1.0\n"
+                      "components:\n"
+                      "  schemas:\n"
+                      "    A:\n"
+                      "      $id: 'urn:example:a'\n"
+                      "      $defs:\n"
+                      "        Name:\n"
+                      "          $anchor: name\n"
+                      "          type: string\n"
+                      "      properties:\n"
+                      "        name:\n"
+                      "          $ref: '#name'\n")
+          parsed (v3/parse source "https://example.com/api.yaml")]
+      (is (= "string"
+             (get-in parsed ["components" "schemas" "A" "properties" "name"
+                             "type"])))))
+
+  (testing "a non-HTTP $id does not allow remote documents to read files"
+    (let [source (str "openapi: 3.1.0\n"
+                      "components:\n"
+                      "  schemas:\n"
+                      "    A:\n"
+                      "      $id: 'urn:example:a'\n"
+                      "      $ref: 'file:///tmp/flaunt-should-not-load.yaml'\n")
           ex (try (v3/parse source "https://example.com/api.yaml")
                   nil
                   (catch Exception e e))]
       (is (instance? clojure.lang.ExceptionInfo ex))
-      (is (= :disallowed-ref (:type (ex-data ex))))
-      (is (= "$id" (:field (ex-data ex)))))))
+      (is (= :disallowed-ref (:type (ex-data ex)))))))
