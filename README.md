@@ -6,12 +6,24 @@
 
 A simple pure Clojure OpenAPI 3+ loader which resolves all OpenAPI references into a fully inlined Clojure map.
 
+Data in, data out and parse your OpenAPI specs with Swag!
+
 ## Rationale
 
+_"The only thing you can do with data is make it worse"_ - Rich Hickey.
+
 - It is a simple, lightweight library that does the minimum work of resolving refs and producing pure, complete data which can be processed by idiomatic Clojure machinery.
-- It does not use any unnecessary abstractions to allow for clojure's idiomatic consumption.
+- It does not use any unnecessary abstractions to allow for clojure's idiomatic consumption. Most other libs have some abstractions making it awkward to use and brittle to maintain.
 - It does not do spec validations, there are already plenty of tools for that. It only guards what is needed for parsing and ref resolution, such as supported OpenAPI versions.
-- Unlike other OpenAPI libraries, it has no extra Java dependencies, is minimal, and is data in / data out. This makes it Babashka compatible and means it should rarely have breaking changes.
+- Unlike other OpenAPI libraries, it has no extra Java dependencies, is minimal, and is data in / data out. This makes it Babashka compatible and should not have intentional breaking changes.
+
+## Status
+
+**Alpha.**
+
+Even though the public surface is very minimal, parsing OpenAPI docs is a nightmare. There's some rough edges which may have been overlooked so testing and feedback welcome!
+
+Some of the OpenAPI 3.2 nooks and crannies are still work in progress.
 
 ## Requirements
 
@@ -33,7 +45,7 @@ bb -Sdeps '{:deps {io.github.lispyclouds/flaunt {:git/sha "COMMIT SHA"}}}' -e "(
 
 ## API
 
-This lib only has _one_ public fn: `flaunt.v3/load`.
+This lib only has one public fn: `flaunt.v3/load`.
 
 `load` accepts a YAML/JSON string or an input stream and returns a fully resolved, inlined Clojure map:
 
@@ -51,17 +63,6 @@ An optional options map can be passed to resolve relative references. The `:base
 ```clojure
 (v3/load (slurp "api.yaml") {:base-uri "file:///path/to/api.yaml"})
 ```
-
-## Behavior
-
-- Parses YAML and JSON documents.
-- Resolves local, external file, and HTTP(S) refs, including chained refs, JSON Pointers, and anchors.
-- Supports OpenAPI 3.2 `$self` and schema `$id`/`$anchor` resources with per-resource anchor scoping.
-- Returns plain Clojure data only: maps, vectors, sets, and scalars.
-- Circular references resolve to finite data with a local `$ref` marker at each cycle back-edge.
-- Supports OpenAPI `3.0.x`, `3.1.x`, and `3.2.x`; unsupported or malformed versions throw `ExceptionInfo`.
-- Leaves specification extensions and literal example/value data untouched.
-- Applies version-aware sibling semantics and object-type-aware traversal.
 
 ## Benchmarks
 
