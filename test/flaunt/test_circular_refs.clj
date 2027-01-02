@@ -83,8 +83,81 @@
                         "#/components/schemas/Node'\n")
             parsed (v3/parse source)]
         (is (= {"type" "object"
-                "properties" {"next" {"$ref" "shared.yaml#/components/schemas/Node"}}}
+                "properties" {"next" {"$ref" "#/components/schemas/Ref"}}}
                (get-in parsed ["components" "schemas" "Ref"])))))))
+
+(deftest external-cycle-marker-test
+  (let [dir (Path/.toFile (java.nio.file.Files/createTempDirectory
+                           "flaunt-cycle-marker"
+                           (make-array java.nio.file.attribute.FileAttribute 0)))
+        shared (io/file dir "shared.yaml")]
+
+    (testing "external local refs point back into the parsed result"
+      (spit shared (str "components:\n"
+                        "  schemas:\n"
+                        "    Node:\n"
+                        "      type: object\n"
+                        "      properties:\n"
+                        "        next:\n"
+                        "          $ref: '#/components/schemas/Node'\n"))
+      (let [source (str "openapi: 3.1.0\n"
+                        "components:\n"
+                        "  schemas:\n"
+                        "    Other:\n"
+                        "      type: integer\n"
+                        "    Ref:\n"
+                        "      $ref: '" (File/.getAbsolutePath shared)
+                        "#/components/schemas/Node'\n")
+            parsed (v3/parse source)]
+        (is (= {"type" "object"
+                "properties" {"next" {"$ref" "#/components/schemas/Ref"}}}
+               (get-in parsed ["components" "schemas" "Ref"])))))
+
+    (testing "markers escape JSON Pointer tokens"
+      (spit shared (str "components:\n"
+                        "  schemas:\n"
+                        "    Node:\n"
+                        "      type: object\n"
+                        "      properties:\n"
+                        "        next:\n"
+                        "          $ref: 'shared.yaml#/components/schemas/Node'\n"))
+      (let [source (str "openapi: 3.1.0\n"
+                        "paths:\n"
+                        "  /thing:\n"
+                        "    get:\n"
+                        "      responses:\n"
+                        "        '200':\n"
+                        "          description: ok\n"
+                        "          content:\n"
+                        "            application/json:\n"
+                        "              schema:\n"
+                        "                $ref: '" (File/.getAbsolutePath shared)
+                        "#/components/schemas/Node'\n")
+            parsed (v3/parse source)]
+        (is (= "#/paths/~1thing/get/responses/200/content/application~1json/schema"
+               (get-in parsed ["paths" "/thing" "get" "responses" "200"
+                               "content" "application/json" "schema"
+                               "properties" "next" "$ref"])))))
+
+    (testing "markers follow a schema target wrapped by ref siblings"
+      (spit shared (str "components:\n"
+                        "  schemas:\n"
+                        "    Node:\n"
+                        "      type: object\n"
+                        "      properties:\n"
+                        "        next:\n"
+                        "          $ref: 'shared.yaml#/components/schemas/Node'\n"))
+      (let [source (str "openapi: 3.1.0\n"
+                        "components:\n"
+                        "  schemas:\n"
+                        "    Holder:\n"
+                        "      $ref: '" (File/.getAbsolutePath shared)
+                        "#/components/schemas/Node'\n"
+                        "      description: holder\n")
+            parsed (v3/parse source)]
+        (is (= "#/components/schemas/Holder/allOf/0"
+               (get-in parsed ["components" "schemas" "Holder" "allOf" 0
+                               "properties" "next" "$ref"])))))))
 
 (deftest diamond-ref-test
   (let [spec {"components"
