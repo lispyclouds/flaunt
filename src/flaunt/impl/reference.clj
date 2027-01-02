@@ -8,15 +8,12 @@
 (defn split-ref
   "Splits a `$ref` string into `[document-part fragment]`."
   [ref-str]
-  (let [parts (str/split ref-str #"#" 2)]
-    (if (= 1 (count parts))
-      [(first parts) nil]
-      [(first parts) (second parts)])))
+  (let [[p1 p2] (str/split ref-str #"#" 2)]
+    [p1 p2]))
 
 (defn ref-node?
   [node]
-  (and (map? node)
-       (contains? node "$ref")))
+  (and (map? node) (contains? node "$ref")))
 
 (defn resolve-ref-target
   "Resolves a reference node to its target location and value."
