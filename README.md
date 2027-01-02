@@ -63,6 +63,19 @@ An optional `base-uri` string or `java.net.URI` can be passed to resolve relativ
 - Leaves specification extensions and literal example/value data untouched.
 - Applies version-aware sibling semantics and object-type-aware traversal.
 
+## Benchmarks
+
+Quick single-threaded parse benchmarks on Babashka v1.13.234 and JVM Clojure 1.12.8. Per-parse timings were measured with `System/nanoTime` after warmup and exclude process startup.
+
+| Workload                                | Babashka median (mean / p95) |  JVM median (mean / p95) | JVM speedup |
+| --------------------------------------- | ---------------------------: | -----------------------: | ----------: |
+| `test/api.yaml` (23 KB)                 |        4.20 ms (4.40 / 5.53) |    3.62 ms (4.35 / 7.64) |       1.16x |
+| `test/api.json` (26 KB)                 |        3.36 ms (3.49 / 4.31) |    2.27 ms (2.39 / 2.89) |       1.48x |
+| `test/bob.yaml` (43 KB)                 |        7.57 ms (7.85 / 9.92) |    4.53 ms (5.07 / 7.03) |       1.67x |
+| Synthetic JSON: 250 schemas + 250 paths |     42.25 ms (42.24 / 45.93) | 17.26 ms (17.36 / 18.51) |       2.45x |
+
+Setup: `api.yaml` and `api.json` used 50 warmup with 200 measured runs; `bob.yaml` used 30 warmup with 100 measured runs; the synthetic document used 20 warmup with 100 measured runs.
+
 ## License
 
 Copyright © 2027- Rahul De.
