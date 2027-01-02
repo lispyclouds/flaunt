@@ -5,7 +5,7 @@
 (def ref-modes
   "Object positions where a Reference Object or schema `$ref` may appear."
   #{:schema :path-item :parameter :request-body :response :header
-    :example :link :callback :security-scheme})
+    :example :link :callback :security-scheme :media-type})
 
 (def ref-summary-modes
   "Object types that define a `summary` field for Reference Object overrides."
@@ -34,7 +34,8 @@
     "securitySchemes" [:map :security-scheme]
     "links" [:map :link]
     "callbacks" [:map :callback]
-    "pathItems" [:map :path-item]}
+    "pathItems" [:map :path-item]
+    "mediaTypes" [:map :media-type]}
 
    :schema
    {"properties" [:map :schema]
@@ -68,6 +69,8 @@
     "head" :operation
     "patch" :operation
     "trace" :operation
+    "query" :operation
+    "additionalOperations" [:map :operation]
     "parameters" :parameter}
 
    :operation
@@ -96,11 +99,17 @@
 
    :media-type
    {"schema" :schema
+    "itemSchema" :schema
     "examples" [:map :example]
-    "encoding" [:map :encoding]}
+    "encoding" [:map :encoding]
+    "prefixEncoding" :encoding
+    "itemEncoding" :encoding}
 
    :encoding
-   {"headers" [:map :header]}})
+   {"headers" [:map :header]
+    "encoding" [:map :encoding]
+    "prefixEncoding" :encoding
+    "itemEncoding" :encoding}})
 
 (defn extension-key?
   "Returns true when `k` is a Specification Extension key."
