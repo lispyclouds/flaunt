@@ -24,7 +24,7 @@
                         {:status 200
                          :body "components:\n  schemas:\n    User:\n      type: string\n"}
                         {:status 404 :body ""}))]
-        (let [parsed (v3/parse source "https://example.com/original/api.yaml")]
+        (let [parsed (v3/load source {:base-uri "https://example.com/original/api.yaml"})]
           (is (= [shared-url] @calls))
           (is (= {"type" "string"}
                  (get-in parsed ["components" "schemas" "UserRef"])))))))
@@ -45,7 +45,7 @@
                         {:status 200
                          :body "components:\n  schemas:\n    User:\n      type: string\n"}
                         {:status 404 :body ""}))]
-        (let [parsed (v3/parse source "https://example.com/api.yaml")]
+        (let [parsed (v3/load source {:base-uri "https://example.com/api.yaml"})]
           (is (= [shared-url] @calls))
           (is (= {"type" "string"}
                  (get-in parsed ["components" "schemas" "UserRef"])))))))
@@ -62,7 +62,7 @@
       (with-redefs [http/get
                     (fn [url _opts]
                       (throw (ex-info "Unexpected HTTP request" {:url url})))]
-        (let [parsed (v3/parse source "https://example.com/retrieval/api.yaml")]
+        (let [parsed (v3/load source {:base-uri "https://example.com/retrieval/api.yaml"})]
           (is (= {"type" "string"}
                  (get-in parsed ["components" "schemas" "Alias"])))))))
 
@@ -82,7 +82,7 @@
                         {:status 200
                          :body "components:\n  schemas:\n    User:\n      type: string\n"}
                         {:status 404 :body ""}))]
-        (let [parsed (v3/parse source "https://example.com/original/api.yaml")]
+        (let [parsed (v3/load source {:base-uri "https://example.com/original/api.yaml"})]
           (is (= [shared-url] @calls))
           (is (= {"type" "string"}
                  (get-in parsed ["components" "schemas" "UserRef"])))))))
@@ -94,7 +94,7 @@
                       "  schemas:\n"
                       "    A:\n"
                       "      type: string\n")
-          parsed (v3/parse source "https://example.com/api.yaml")]
+          parsed (v3/load source {:base-uri "https://example.com/api.yaml"})]
       (is (= "string"
              (get-in parsed ["components" "schemas" "A" "type"])))))
 
@@ -105,7 +105,7 @@
                       "  schemas:\n"
                       "    Secret:\n"
                       "      $ref: 'secret.yaml'\n")
-          ex (try (v3/parse source "https://example.com/api.yaml")
+          ex (try (v3/load source {:base-uri "https://example.com/api.yaml"})
                   nil
                   (catch Exception e e))]
       (is (instance? clojure.lang.ExceptionInfo ex))
@@ -278,7 +278,7 @@
                         "    Ref:\n"
                         "      $ref: '" (File/.getAbsolutePath external)
                         "#/components/schemas/Node'\n")
-            parsed (v3/parse source)]
+            parsed (v3/load source)]
         (is (= "string"
                (get-in parsed ["components" "schemas" "Ref" "properties" "name" "type"])))))
 
@@ -288,7 +288,7 @@
                         "  schemas:\n"
                         "    Ref:\n"
                         "      $ref: '" (File/.getAbsolutePath schema-doc) "'\n")
-            parsed (v3/parse source)]
+            parsed (v3/load source)]
         (is (= "string"
                (get-in parsed ["components" "schemas" "Ref" "properties" "name" "type"])))))))
 
@@ -300,7 +300,7 @@
                       "    A:\n"
                       "      $id: 'urn:example:a'\n"
                       "      type: string\n")
-          parsed (v3/parse source "https://example.com/api.yaml")]
+          parsed (v3/load source {:base-uri "https://example.com/api.yaml"})]
       (is (= "string"
              (get-in parsed ["components" "schemas" "A" "type"])))))
 
@@ -317,7 +317,7 @@
                       "      properties:\n"
                       "        name:\n"
                       "          $ref: '#name'\n")
-          parsed (v3/parse source "https://example.com/api.yaml")]
+          parsed (v3/load source {:base-uri "https://example.com/api.yaml"})]
       (is (= "string"
              (get-in parsed ["components" "schemas" "A" "properties" "name"
                              "type"])))))
@@ -329,7 +329,7 @@
                       "    A:\n"
                       "      $id: 'urn:example:a'\n"
                       "      $ref: 'file:///tmp/flaunt-should-not-load.yaml'\n")
-          ex (try (v3/parse source "https://example.com/api.yaml")
+          ex (try (v3/load source {:base-uri "https://example.com/api.yaml"})
                   nil
                   (catch Exception e e))]
       (is (instance? clojure.lang.ExceptionInfo ex))

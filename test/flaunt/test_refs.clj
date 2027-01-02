@@ -64,7 +64,7 @@
                         "#/components/schemas/Item'\n"
                         "    Whole:\n"
                         "      $ref: '" (File/.getAbsolutePath shared) "'\n")
-          parsed (v3/parse api-text)
+          parsed (v3/load api-text)
           user {"type" "object" "properties" {"id" {"type" "string"}}}]
       (is (= user (get-in parsed ["components" "schemas" "UserRef"])))
       (is (= {"type" "array" "items" user}
@@ -89,23 +89,23 @@
                       "      $ref: '#/components/schemas/UserRef'\n")
           user {"type" "object" "properties" {"id" {"type" "string"}}}]
       (testing "filesystem document base URI"
-        (let [parsed (v3/parse source (File/.getAbsolutePath base))]
+        (let [parsed (v3/load source {:base-uri (File/.getAbsolutePath base)})]
           (is (= user (get-in parsed ["components" "schemas" "UserRef"])))
           (is (= user (get-in parsed ["components" "schemas" "SelfRef"])))))
 
       (testing "file URL and URI base"
-        (is (= user (get-in (v3/parse source (File/.toURI base))
+        (is (= user (get-in (v3/load source {:base-uri (File/.toURI base)})
                             ["components" "schemas" "UserRef"])))
-        (is (= user (get-in (v3/parse source (str (File/.toURI base)))
+        (is (= user (get-in (v3/load source {:base-uri (str (File/.toURI base))})
                             ["components" "schemas" "UserRef"]))))
 
       (testing "directory base URI"
-        (is (= user (get-in (v3/parse source (str dir java.io.File/separator))
+        (is (= user (get-in (v3/load source {:base-uri (str dir java.io.File/separator)})
                             ["components" "schemas" "UserRef"]))))
 
       (testing "input stream with base URI"
         (let [stream (java.io.ByteArrayInputStream. (String/.getBytes source "UTF-8"))]
-          (is (= user (get-in (v3/parse stream (File/.getAbsolutePath base))
+          (is (= user (get-in (v3/load stream {:base-uri (File/.getAbsolutePath base)})
                               ["components" "schemas" "UserRef"]))))))))
 
 (deftest base-uri-http-refs-test
@@ -123,7 +123,7 @@
                         "  schemas:\n"
                         "    UserRef:\n"
                         "      $ref: 'shared.yaml#/components/schemas/User'\n")
-            parsed (v3/parse source "https://example.com/specs/api.yaml")]
+            parsed (v3/load source {:base-uri "https://example.com/specs/api.yaml"})]
         (is (= ["https://example.com/specs/shared.yaml"] @calls))
         (is (= {"type" "string"}
                (get-in parsed ["components" "schemas" "UserRef"])))))))
@@ -144,7 +144,7 @@
                         "    UserRef:\n"
                         "      $ref: '" (File/.toURI shared)
                         "#/components/schemas/User'\n")
-            parsed (v3/parse source)]
+            parsed (v3/load source)]
         (is (= {"type" "string"}
                (get-in parsed ["components" "schemas" "UserRef"])))))
 
@@ -155,7 +155,7 @@
                         "    Secret:\n"
                         "      $ref: '" (File/.toURI secret) "'\n")
             ex (try
-                 (v3/parse source "https://example.com/specs/api.yaml")
+                 (v3/load source {:base-uri "https://example.com/specs/api.yaml"})
                  nil
                  (catch Exception e e))]
         (is (instance? clojure.lang.ExceptionInfo ex))
@@ -169,7 +169,7 @@
                         "    Secret:\n"
                         "      $ref: 'ftp://example.com/specs/secret.yaml'\n")
             ex (try
-                 (v3/parse source "https://example.com/specs/api.yaml")
+                 (v3/load source {:base-uri "https://example.com/specs/api.yaml"})
                  nil
                  (catch Exception e e))]
         (is (instance? clojure.lang.ExceptionInfo ex))
@@ -195,7 +195,7 @@
                             "    SecretRef:\n"
                             "      $ref: 'remote.yaml#/components/schemas/Secret'\n")
                 ex (try
-                     (v3/parse source "https://example.com/specs/api.yaml")
+                     (v3/load source {:base-uri "https://example.com/specs/api.yaml"})
                      nil
                      (catch Exception e e))]
             (is (instance? clojure.lang.ExceptionInfo ex))
@@ -224,18 +224,20 @@
                                       "#/components/schemas/LocalSecret'\n")}
                           {:status 404 :body ""}))]
           (let [ex (try
-                     (v3/parse local-source (File/.getAbsolutePath local-file))
+                     (v3/load local-source {:base-uri (File/.getAbsolutePath local-file)})
                      nil
                      (catch Exception e e))]
             (is (instance? clojure.lang.ExceptionInfo ex))
             (is (= :disallowed-ref (:type (ex-data ex))))))))))
 
 (deftest invalid-base-uri-test
-  (let [ex (try (v3/parse "openapi: 3.1.0" 42) nil (catch Exception e e))]
-    (is (some? ex))
-    (is (= :invalid-base-uri (:type (ex-data ex)))))
-  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Base URI must not be blank"
-                        (v3/parse "openapi: 3.1.0" "   "))))
+  (testing "rejects invalid base URI values"
+    (let [ex (try (v3/load "openapi: 3.1.0" {:base-uri 42}) nil (catch Exception e e))]
+      (is (some? ex))
+      (is (= :invalid-base-uri (:type (ex-data ex))))))
+  (testing "rejects blank base URIs"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Base URI must not be blank"
+                          (v3/load "openapi: 3.1.0" {:base-uri "   "})))))
 
 (deftest unresolved-ref-test
   (is (thrown? Exception

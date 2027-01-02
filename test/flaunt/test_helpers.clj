@@ -4,7 +4,7 @@
 
 (defn parse-map
   [spec]
-  (v3/parse (yaml/generate-string spec)))
+  (v3/load (yaml/generate-string spec)))
 
 (defn contains-ref?
   [x]

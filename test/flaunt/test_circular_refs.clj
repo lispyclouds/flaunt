@@ -81,7 +81,7 @@
                         "    Ref:\n"
                         "      $ref: '" (File/.getAbsolutePath shared)
                         "#/components/schemas/Node'\n")
-            parsed (v3/parse source)]
+            parsed (v3/load source)]
         (is (= {"type" "object"
                 "properties" {"next" {"$ref" "#/components/schemas/Ref"}}}
                (get-in parsed ["components" "schemas" "Ref"])))))))
@@ -108,7 +108,7 @@
                         "    Ref:\n"
                         "      $ref: '" (File/.getAbsolutePath shared)
                         "#/components/schemas/Node'\n")
-            parsed (v3/parse source)]
+            parsed (v3/load source)]
         (is (= {"type" "object"
                 "properties" {"next" {"$ref" "#/components/schemas/Ref"}}}
                (get-in parsed ["components" "schemas" "Ref"])))))
@@ -133,7 +133,7 @@
                         "              schema:\n"
                         "                $ref: '" (File/.getAbsolutePath shared)
                         "#/components/schemas/Node'\n")
-            parsed (v3/parse source)]
+            parsed (v3/load source)]
         (is (= "#/paths/~1thing/get/responses/200/content/application~1json/schema"
                (get-in parsed ["paths" "/thing" "get" "responses" "200"
                                "content" "application/json" "schema"
@@ -154,7 +154,7 @@
                         "      $ref: '" (File/.getAbsolutePath shared)
                         "#/components/schemas/Node'\n"
                         "      description: holder\n")
-            parsed (v3/parse source)]
+            parsed (v3/load source)]
         (is (= "#/components/schemas/Holder/allOf/0"
                (get-in parsed ["components" "schemas" "Holder" "allOf" 0
                                "properties" "next" "$ref"])))))))

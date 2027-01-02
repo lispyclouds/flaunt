@@ -28,28 +28,28 @@ Add this to your `bb.edn` or `deps.edn`:
 In bb:
 
 ```console
-bb -Sdeps '{:deps {io.github.lispyclouds/flaunt {:git/sha "COMMIT SHA"}}}' -e "(require '[flaunt.v3 :as v3]) (v3/parse (slurp \"test/api.yaml\"))"
+bb -Sdeps '{:deps {io.github.lispyclouds/flaunt {:git/sha "COMMIT SHA"}}}' -e "(require '[flaunt.v3 :as v3]) (v3/load (slurp \"test/api.yaml\"))"
 ```
 
 ## API
 
-This lib only has _one_ public fn: `flaunt.v3/parse`.
+This lib only has _one_ public fn: `flaunt.v3/load`.
 
-`parse` accepts a YAML/JSON string or an input stream and returns a fully resolved, inlined Clojure map:
+`load` accepts a YAML/JSON string or an input stream and returns a fully resolved, inlined Clojure map:
 
 ```clojure
 (require '[clojure.java.io :as io]
          '[flaunt.v3 :as v3])
 
-(v3/parse (slurp "api.yaml"))
-(v3/parse (io/input-stream "api.yaml"))
-(v3/parse "openapi: 3.1.0\ninfo:\n  title: t\n  version: '1'\n")
+(v3/load (slurp "api.yaml"))
+(v3/load (io/input-stream "api.yaml"))
+(v3/load "openapi: 3.1.0\ninfo:\n  title: t\n  version: '1'\n")
 ```
 
-An optional `base-uri` string or `java.net.URI` can be passed to resolve relative references:
+An optional options map can be passed to resolve relative references. The `:base-uri` option accepts a string or `java.net.URI`:
 
 ```clojure
-(v3/parse (slurp "api.yaml") "file:///path/to/api.yaml")
+(v3/load (slurp "api.yaml") {:base-uri "file:///path/to/api.yaml"})
 ```
 
 ## Behavior

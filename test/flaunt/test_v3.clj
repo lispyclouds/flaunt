@@ -6,7 +6,7 @@
 
 (deftest parse-yaml-petstore-test
   (testing "parses YAML and resolves all refs into plain data"
-    (let [api (v3/parse (slurp (io/file "test/api.yaml")))
+    (let [api (v3/load (slurp (io/file "test/api.yaml")))
           pet (get-in api ["components" "schemas" "Pet"])
           category (get-in api ["components" "schemas" "Category"])]
       (is (map? api))
@@ -28,7 +28,7 @@
 
 (deftest parse-json-petstore-test
   (testing "parses JSON and resolves refs"
-    (let [api (v3/parse (slurp (io/file "test/api.json")))
+    (let [api (v3/load (slurp (io/file "test/api.json")))
           pet (get-in api ["components" "schemas" "Pet"])]
       (is (= "3.0.0" (get api "openapi")))
       (is (= "Swagger Petstore" (get-in api ["info" "title"])))
@@ -44,19 +44,19 @@
 (deftest parse-string-and-inputstream-test
   (testing "parses raw YAML and JSON strings"
     (is (= {"openapi" "3.1.0" "info" {"title" "t" "version" "1"}}
-           (v3/parse "openapi: 3.1.0\ninfo:\n  title: t\n  version: '1'\n")))
+           (v3/load "openapi: 3.1.0\ninfo:\n  title: t\n  version: '1'\n")))
     (is (= {"openapi" "3.1.0" "info" {"title" "t" "version" "1"}}
-           (v3/parse "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"t\",\"version\":\"1\"}}"))))
+           (v3/load "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"t\",\"version\":\"1\"}}"))))
 
   (testing "parses an input stream"
     (let [yaml-bytes (String/.getBytes "openapi: 3.1.0\ninfo:\n  title: t\n  version: '1'\n"
                                        "UTF-8")]
       (is (= {"openapi" "3.1.0" "info" {"title" "t" "version" "1"}}
-             (v3/parse (java.io.ByteArrayInputStream. yaml-bytes))))))
+             (v3/load (java.io.ByteArrayInputStream. yaml-bytes))))))
 
   (testing "rejects unsupported input types"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unsupported source type"
-                          (v3/parse {"openapi" "3.1.0"})))))
+                          (v3/load {"openapi" "3.1.0"})))))
 
 (deftest version-validation-test
   (testing "accepts supported OpenAPI 3.x versions"
