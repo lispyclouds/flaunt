@@ -24,11 +24,18 @@
                       {:type :invalid-ref
                        :ref ref-str})))
     (let [[doc-part fragment-part] (split-ref ref-str)
-          target-location (location/resolve-doc-location (:location ctx) doc-part)
-          target-doc (loader/load-document target-location (:doc-cache ctx))
-          target-node (fragment/resolve-fragment target-doc fragment-part ref-str)]
-      {:ref ref-str
-       :location target-location
-       :fragment fragment-part
-       :node target-node
-       :id [target-location fragment-part]})))
+          base-location (:location ctx)
+          target-location (location/resolve-doc-location base-location doc-part)]
+      (when-not (location/allowed-target? base-location target-location)
+        (throw (ex-info (str "HTTP(S) documents may only reference HTTP(S) locations: " ref-str)
+                        {:type :disallowed-ref
+                         :ref ref-str
+                         :base-location base-location
+                         :target-location target-location})))
+      (let [target-doc (loader/load-document target-location (:doc-cache ctx))
+            target-node (fragment/resolve-fragment target-doc fragment-part ref-str)]
+        {:ref ref-str
+         :location target-location
+         :fragment fragment-part
+         :node target-node
+         :id [target-location fragment-part]}))))

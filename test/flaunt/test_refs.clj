@@ -128,6 +128,108 @@
         (is (= {"type" "string"}
                (get-in parsed ["components" "schemas" "UserRef"])))))))
 
+(deftest remote-file-refs-blocked-test
+  (let [dir (Path/.toFile (java.nio.file.Files/createTempDirectory
+                           "flaunt-remote-file"
+                           (make-array java.nio.file.attribute.FileAttribute 0)))
+        shared (io/file dir "shared.yaml")
+        secret (io/file dir "secret.yaml")]
+    (spit shared "components:\n  schemas:\n    User:\n      type: string\n")
+    (spit secret "components:\n  schemas:\n    Secret:\n      type: string\n")
+
+    (testing "local documents may still resolve file URL refs"
+      (let [source (str "openapi: 3.1.0\n"
+                        "components:\n"
+                        "  schemas:\n"
+                        "    UserRef:\n"
+                        "      $ref: '" (File/.toURI shared)
+                        "#/components/schemas/User'\n")
+            parsed (v3/parse source)]
+        (is (= {"type" "string"}
+               (get-in parsed ["components" "schemas" "UserRef"])))))
+
+    (testing "HTTP(S) documents may not resolve file URL refs"
+      (let [source (str "openapi: 3.1.0\n"
+                        "components:\n"
+                        "  schemas:\n"
+                        "    Secret:\n"
+                        "      $ref: '" (File/.toURI secret) "'\n")
+            ex (try
+                 (v3/parse source "https://example.com/specs/api.yaml")
+                 nil
+                 (catch Exception e e))]
+        (is (instance? clojure.lang.ExceptionInfo ex))
+        (is (= :disallowed-ref (:type (ex-data ex))))
+        (is (re-find #"only reference HTTP" (ex-message ex)))))
+
+    (testing "HTTP(S) documents may not resolve other non-HTTP schemes"
+      (let [source (str "openapi: 3.1.0\n"
+                        "components:\n"
+                        "  schemas:\n"
+                        "    Secret:\n"
+                        "      $ref: 'ftp://example.com/specs/secret.yaml'\n")
+            ex (try
+                 (v3/parse source "https://example.com/specs/api.yaml")
+                 nil
+                 (catch Exception e e))]
+        (is (instance? clojure.lang.ExceptionInfo ex))
+        (is (= :disallowed-ref (:type (ex-data ex))))))
+
+    (testing "remotely loaded documents may not resolve file URL refs"
+      (let [remote-url "https://example.com/specs/remote.yaml"
+            calls (atom [])]
+        (with-redefs [http/get
+                      (fn [url _opts]
+                        (swap! calls conj url)
+                        (if (= url remote-url)
+                          {:status 200
+                           :body (str "openapi: 3.1.0\n"
+                                      "components:\n"
+                                      "  schemas:\n"
+                                      "    Secret:\n"
+                                      "      $ref: '" (File/.toURI secret) "'\n")}
+                          {:status 404 :body ""}))]
+          (let [source (str "openapi: 3.1.0\n"
+                            "components:\n"
+                            "  schemas:\n"
+                            "    SecretRef:\n"
+                            "      $ref: 'remote.yaml#/components/schemas/Secret'\n")
+                ex (try
+                     (v3/parse source "https://example.com/specs/api.yaml")
+                     nil
+                     (catch Exception e e))]
+            (is (instance? clojure.lang.ExceptionInfo ex))
+            (is (= :disallowed-ref (:type (ex-data ex))))
+            (is (= [remote-url] @calls))))))
+
+    (testing "remote refs cannot reach already-cached local documents"
+      (let [local-file (io/file dir "api.yaml")
+            local-source (str "openapi: 3.1.0\n"
+                              "components:\n"
+                              "  schemas:\n"
+                              "    LocalSecret:\n"
+                              "      type: string\n"
+                              "    RemoteSecret:\n"
+                              "      $ref: 'https://example.com/specs/remote.yaml#/components/schemas/Leak'\n")
+            remote-url "https://example.com/specs/remote.yaml"]
+        (with-redefs [http/get
+                      (fn [url _opts]
+                        (if (= url remote-url)
+                          {:status 200
+                           :body (str "openapi: 3.1.0\n"
+                                      "components:\n"
+                                      "  schemas:\n"
+                                      "    Leak:\n"
+                                      "      $ref: '" (File/.toURI local-file)
+                                      "#/components/schemas/LocalSecret'\n")}
+                          {:status 404 :body ""}))]
+          (let [ex (try
+                     (v3/parse local-source (File/.getAbsolutePath local-file))
+                     nil
+                     (catch Exception e e))]
+            (is (instance? clojure.lang.ExceptionInfo ex))
+            (is (= :disallowed-ref (:type (ex-data ex))))))))))
+
 (deftest invalid-base-uri-test
   (let [ex (try (v3/parse "openapi: 3.1.0" 42) nil (catch Exception e e))]
     (is (some? ex))

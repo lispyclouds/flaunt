@@ -13,6 +13,12 @@
   [s]
   (and (string? s) (re-find #"(?i)^file:" s)))
 
+(defn allowed-target?
+  "Returns true when resolving `target-location` from `base-location` is allowed."
+  [base-location target-location]
+  (or (not (http-url? base-location))
+      (http-url? target-location)))
+
 (defn url->file
   "Converts a file URL or path string into a `File`."
   [^String url]
