@@ -16,20 +16,20 @@
          :path-resources {}}))
 
 (defn- schema-keyword
-  [node key keyword-key]
-  (let [value (or (get node key) (get node keyword-key))]
+  [node key]
+  (let [value (get node key)]
     (when (and (string? value) (not (str/blank? value)))
       value)))
 
 (defn- schema-id
   [node]
   (when (map? node)
-    (schema-keyword node "$id" :$id)))
+    (schema-keyword node "$id")))
 
 (defn- schema-anchor
   [node]
   (when (map? node)
-    (schema-keyword node "$anchor" :$anchor)))
+    (schema-keyword node "$anchor")))
 
 (defn- duplicate-resource-error
   [uri existing-key key]
@@ -253,7 +253,7 @@
 
   Remote referrers may only access remote resources; this applies after
   registry lookup so embedded resources are still reachable."
-  [registry location mode doc-cache referrer-remote ref-str base-location]
+  [registry location mode referrer-remote ref-str base-location]
   (if-let [resource (resource-for-uri registry location)]
     (do
       (when (and referrer-remote (not (:remote resource)))
@@ -262,7 +262,7 @@
     (do
       (when (and referrer-remote (not (location/http-url? location)))
         (throw (disallowed-ref-error ref-str base-location location)))
-      (let [doc (loader/load-document location doc-cache)]
+      (let [doc (loader/load-document location)]
         (register-document! registry doc location mode)
         (resource-for-uri registry location)))))
 

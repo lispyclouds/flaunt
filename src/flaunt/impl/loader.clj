@@ -1,5 +1,5 @@
 (ns flaunt.impl.loader
-  "Loading and caching referenced documents."
+  "Loading referenced documents."
   (:require [babashka.http-client :as http]
             [clojure.java.io :as io]
             [flaunt.impl.document :as document]
@@ -36,10 +36,6 @@
     (load-from-file location)))
 
 (defn load-document
-  "Loads a document by location, memoizing it in `doc-cache`."
-  [location doc-cache]
-  (if-let [entry (find @doc-cache location)]
-    (val entry)
-    (let [doc (load-location location)]
-      (swap! doc-cache assoc location doc)
-      doc)))
+  "Loads a document by location."
+  [location]
+  (load-location location))

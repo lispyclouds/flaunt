@@ -260,7 +260,6 @@
   [doc location]
   (let [resource-registry (registry/make-registry)
         root-resource (registry/register-document! resource-registry doc location :openapi)
-        doc-cache (atom {location doc})
         resolved-cache (atom {})
         target-paths (atom {})
         cycle-count (atom 0)
@@ -269,7 +268,6 @@
              :remote (:remote root-resource)
              :root-document-id (:document-id root-resource)
              :target-paths target-paths
-             :doc-cache doc-cache
              :resolved-cache resolved-cache
              :cycle-count cycle-count
              :oas-version (document/oas-version doc)}]

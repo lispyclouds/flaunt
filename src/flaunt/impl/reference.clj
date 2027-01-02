@@ -3,11 +3,6 @@
   (:require [flaunt.impl.location :as location]
             [flaunt.impl.registry :as registry]))
 
-(defn split-ref
-  "Splits a `$ref` string into `[document-part fragment]`."
-  [ref-str]
-  (location/split-fragment ref-str))
-
 (defn ref-node?
   [node]
   (and (map? node) (contains? node "$ref")))
@@ -20,13 +15,12 @@
       (throw (ex-info (str "Invalid $ref value: " (pr-str ref-str))
                       {:type :invalid-ref
                        :ref ref-str})))
-    (let [[doc-part fragment-part] (split-ref ref-str)
+    (let [[doc-part fragment-part] (location/split-fragment ref-str)
           base-location (:base-uri ctx)
           target-location (location/resolve-doc-location base-location doc-part)
           target-resource (registry/load-document-resource! (:registry ctx)
                                                             target-location
                                                             mode
-                                                            (:doc-cache ctx)
                                                             (:remote ctx)
                                                             ref-str
                                                             base-location)
@@ -35,7 +29,5 @@
       {:ref ref-str
        :base-uri (:base-uri resource)
        :remote (:remote resource)
-       :location target-location
-       :fragment fragment-part
        :node node
        :id [(:document-id resource) path]})))

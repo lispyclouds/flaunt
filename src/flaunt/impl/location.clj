@@ -92,11 +92,8 @@
   [base-location doc-part]
   (cond
     (or (nil? doc-part) (= "" doc-part)) base-location
-    (http-url? doc-part) doc-part
     (file-url? doc-part) (normalize-file-path (str (url->file doc-part)))
     (absolute-uri? doc-part) doc-part
-    (and base-location (http-url? base-location))
-    (resolve-uri-part base-location doc-part)
     (and base-location (absolute-uri? base-location))
     (resolve-uri-part base-location doc-part)
     :else (resolve-file-part base-location doc-part)))
